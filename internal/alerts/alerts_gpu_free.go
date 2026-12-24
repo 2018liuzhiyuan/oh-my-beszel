@@ -55,10 +55,6 @@ func (am *AlertManager) SampleGpuFreeAlerts(systemID string, data *system.Combin
 			}
 		}
 	}
-	if maxFree <= 0 {
-		am.gpuFree.dropSystem(systemID)
-		return
-	}
 
 	alertsData := am.alertsCache.GetAlertsExcludingNames(systemID, "Status")
 	am.gpuFree.mu.Lock()
@@ -72,20 +68,28 @@ func (am *AlertManager) SampleGpuFreeAlerts(systemID string, data *system.Combin
 		seen[ad.Id] = struct{}{}
 		st, ok := am.gpuFree.states[ad.Id]
 		if !ok {
-			st = &gpuFreeState{}
+			st = &gpuFreeState{
+				triggered: ad.Triggered,
+			}
 			am.gpuFree.states[ad.Id] = st
 		}
+		st.alertData = ad
+		// Sync triggered state with DB/cache on every sample so external resets
+		// (pause/resume deactivateAlerts, manual edits, failed saves) heal cleanly.
+		if st.triggered && !ad.Triggered {
+			st.cnt = 0
+		}
+		st.triggered = ad.Triggered
 		// any (threshold, window) change resets the counter
 		if !ok || st.threshold != ad.Value || st.window != ad.Min {
 			st.threshold = ad.Value
 			st.window = ad.Min
 			st.cnt = 0
-			st.alertData = ad
 			st.systemID = systemID
 			st.lastSample = time.Time{}
 		}
-		// even pacing: one sample per window/20
-		interval := time.Duration(st.window) * time.Minute / gpuFreeSamples
+		// even pacing: one sample per window/20 (treat min=0 as 1 minute to match finishGpuFree)
+		interval := time.Duration(max(1, st.window)) * time.Minute / gpuFreeSamples
 		if interval <= 0 || now.Sub(st.lastSample) < interval {
 			continue
 		}

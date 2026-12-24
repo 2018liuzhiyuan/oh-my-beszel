@@ -178,9 +178,13 @@ function Select-LocalForwardPort {
     $mutex = [Threading.Mutex]::new($false, 'Local\BeszelLocalForwardPortSelection')
     $locked = $false
     try {
-        $locked = $mutex.WaitOne([TimeSpan]::FromSeconds(30))
+        try {
+            $locked = $mutex.WaitOne([TimeSpan]::FromSeconds(30))
+        } catch [Threading.AbandonedMutexException] {
+            $locked = $true
+        }
         if (-not $locked) {
-            throw 'Timed out waiting to select a local tunnel port'
+            throw [TimeoutException]::new('Timed out waiting to select a local tunnel port')
         }
         $reserved = [Collections.Generic.HashSet[int]]::new()
         $directory = Join-Path $DataDirectory 'local-ports'
@@ -231,6 +235,9 @@ function Invoke-LocalForwardAttempt {
     )
     try {
         $port = Select-LocalForwardPort -Name $Name -DefaultPort $DefaultPort -DataDirectory $DataDirectory -ConfigPath $ConfigPath
+    } catch [TimeoutException] {
+        Write-Warning "${Name}: $($_.Exception.Message). Retrying on the next attempt."
+        return
     } catch {
         Show-PortRangeAlert -Kind 'localTunnel' -Details $_.Exception.Message -Exception $_.Exception -ConfigPath $ConfigPath -DataDirectory $DataDirectory
         return

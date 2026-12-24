@@ -60,6 +60,14 @@ func (am *AlertManager) HandleStatusAlerts(newStatus string, systemRecord *core.
 
 // handleSystemDown manages the logic when a system status changes to "down". It schedules pending alerts for each alert record.
 func (am *AlertManager) handleSystemDown(systemRecord *core.Record, alerts []CachedAlertData) {
+	am.statusMu.Lock()
+	defer am.statusMu.Unlock()
+	// Confirm the system still exists and is down so a delayed down event cannot
+	// re-arm a pending timer after a concurrent recovery, pause, or deletion.
+	record, err := am.hub.FindRecordById("systems", systemRecord.Id)
+	if err != nil || record.GetString("status") != "down" {
+		return
+	}
 	for _, alertData := range alerts {
 		min := max(1, int(alertData.Min))
 		am.schedulePendingStatusAlert(
@@ -106,15 +114,31 @@ func (am *AlertManager) schedulePendingStatusAlert(systemID, systemName, reason 
 // handleSystemUp manages the logic when a system status changes to "up".
 // It cancels any pending alerts and sends "up" alerts.
 func (am *AlertManager) handleSystemUp(systemName string, alerts []CachedAlertData) {
+	var toNotify []CachedAlertData
+	am.statusMu.Lock()
 	for _, alertData := range alerts {
-		// If alert exists for record, delete and continue (down alert not sent)
-		if am.cancelPendingAlert(alertData.Id) {
+		// Cancel any pending timer first, then inspect the latest cached state
+		// under statusMu so a concurrent processPendingAlert cannot leave triggered=true.
+		hadPending := am.cancelPendingAlert(alertData.Id)
+		if latest, ok := am.alertsCache.Refresh(alertData); ok {
+			alertData = latest
+		}
+		if hadPending && !alertData.Triggered {
 			continue
 		}
 		if !alertData.Triggered {
 			continue
 		}
-		if err := am.sendStatusAlert("up", systemName, "", alertData); err != nil {
+		if err := am.setAlertTriggered(alertData, false); err != nil {
+			am.hub.Logger().Error("Failed to clear status alert", "err", err)
+			continue
+		}
+		toNotify = append(toNotify, alertData)
+	}
+	am.statusMu.Unlock()
+
+	for _, alertData := range toNotify {
+		if err := am.sendStatusAlertNotification("up", systemName, "", alertData); err != nil {
 			am.hub.Logger().Error("Failed to send alert", "err", err)
 		}
 	}
@@ -154,31 +178,37 @@ func (am *AlertManager) processPendingAlert(alertID string) {
 	}
 
 	info := value.(*alertInfo)
+	am.statusMu.Lock()
 	refreshedAlertData, ok := am.alertsCache.Refresh(info.alertData)
 	if !ok || refreshedAlertData.Triggered {
+		am.statusMu.Unlock()
 		return
 	}
-	// prefer the freshest failure reason at send time; fall back to the one
-	// captured when the system went down
+	// Verify the system still exists and is down before firing a delayed down alert,
+	// and prefer the freshest failure reason at send time.
 	reason := info.reason
-	if record, err := am.hub.FindRecordById("systems", info.systemID); err == nil {
-		if fresh := record.GetString("status_info"); fresh != "" {
-			reason = fresh
-		}
+	record, err := am.hub.FindRecordById("systems", info.systemID)
+	if err != nil || record.GetString("status") != "down" {
+		am.statusMu.Unlock()
+		return
 	}
-	if err := am.sendStatusAlert("down", info.systemName, reason, refreshedAlertData); err != nil {
+	if fresh := record.GetString("status_info"); fresh != "" {
+		reason = fresh
+	}
+	if err := am.setAlertTriggered(refreshedAlertData, true); err != nil {
+		am.statusMu.Unlock()
+		am.hub.Logger().Error("Failed to trigger status alert", "err", err)
+		return
+	}
+	am.statusMu.Unlock()
+
+	if err := am.sendStatusAlertNotification("down", info.systemName, reason, refreshedAlertData); err != nil {
 		am.hub.Logger().Error("Failed to send alert", "err", err)
 	}
 }
 
-// sendStatusAlert sends a status alert ("up" or "down") to the users associated with the alert records.
-func (am *AlertManager) sendStatusAlert(alertStatus string, systemName string, reason string, alertData CachedAlertData) error {
-	// Update trigger state for alert record before sending alert
-	triggered := alertStatus == "down"
-	if err := am.setAlertTriggered(alertData, triggered); err != nil {
-		return err
-	}
-
+// sendStatusAlertNotification dispatches a status alert ("up" or "down") after its triggered flag has been committed.
+func (am *AlertManager) sendStatusAlertNotification(alertStatus string, systemName string, reason string, alertData CachedAlertData) error {
 	var emoji string
 	if alertStatus == "up" {
 		emoji = "✅" // Green checkmark emoji
@@ -205,10 +235,10 @@ func (am *AlertManager) sendStatusAlert(alertStatus string, systemName string, r
 }
 
 // resolveStatusAlerts resolves any triggered status alerts that weren't resolved
-// when system came up (https://github.com/henrygd/beszel/issues/1052).
+// when system came up, paused, or returned to pending (https://github.com/henrygd/beszel/issues/1052).
 func resolveStatusAlerts(app core.App) error {
 	db := app.DB()
-	// Find all active status alerts where the system is actually up
+	// Find all active status alerts where the system is not down
 	var alertIds []string
 	err := db.NewQuery(`
 		SELECT a.id 
@@ -216,24 +246,29 @@ func resolveStatusAlerts(app core.App) error {
 		JOIN systems s ON a.system = s.id
 		WHERE a.name = 'Status' 
 		AND a.triggered = true
-		AND s.status = 'up'
+		AND s.status IN ('up', 'paused', 'pending')
 	`).Column(&alertIds)
 	if err != nil {
 		return err
 	}
-	// resolve all matching alert records
+	// resolve all matching alert records; continue past individual failures
+	var firstErr error
 	for _, alertId := range alertIds {
 		alert, err := app.FindRecordById("alerts", alertId)
 		if err != nil {
-			return err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		alert.Set("triggered", false)
-		err = app.Save(alert)
-		if err != nil {
-			return err
+		if err := app.Save(alert); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // restorePendingStatusAlerts re-queues untriggered status alerts for systems that

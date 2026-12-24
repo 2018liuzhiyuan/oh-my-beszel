@@ -13,6 +13,7 @@ func NewTestAlertManagerWithoutWorker(app hubLike) *AlertManager {
 	return &AlertManager{
 		hub:         app,
 		alertsCache: NewAlertsCache(app),
+		gpuFree:     newGpuFreeSampler(),
 	}
 }
 

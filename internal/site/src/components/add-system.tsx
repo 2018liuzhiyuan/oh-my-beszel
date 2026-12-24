@@ -186,13 +186,16 @@ export const SystemDialog = ({
 		}
 		const formData = new FormData(e.currentTarget)
 		const data: Record<string, FormDataEntryValue | string> = Object.fromEntries(formData)
-		data.users = userId
 		try {
 			setOpen(false)
 			if (system) {
+				// Don't send users on update, or other users of a shared system would be removed
 				await pb.collection("systems").update(system.id, { ...data, status: SystemStatus.Pending })
 			} else {
-				const createdSystem = await pb.collection("systems").create(data)
+				const createdSystem = await pb.collection("systems").create({
+					...data,
+					users: userId,
+				})
 				await pb.collection("fingerprints").create({
 					system: createdSystem.id,
 					token,

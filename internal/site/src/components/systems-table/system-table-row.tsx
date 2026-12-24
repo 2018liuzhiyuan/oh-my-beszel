@@ -42,6 +42,7 @@ export const SystemTableRow = memo(({ row, virtualRow, columnIds, columnSizing }
 				// drop target highlight; a tr::before line would consume a
 				// table-fixed column slot in Chrome, shifting every cell
 				"bg-accent/60": dropPosition !== undefined,
+				"bg-red-500/[0.04] opacity-70": system.status === SystemStatus.Down,
 				"opacity-50": system.status === SystemStatus.Paused,
 				"z-20 opacity-60": dragOffset !== null,
 			})}

@@ -25,7 +25,7 @@ function getColumnWidthLimits(id: string): { readonly min: number; readonly max:
 		case "system":
 			return { min: 104, max: 320 }
 		case "gpuFree":
-			return { min: 112, max: 220 }
+			return { min: 132, max: 220 }
 		case "net":
 			return { min: 104, max: 176 }
 		case "services":
@@ -105,7 +105,7 @@ export function getSystemsTableColumnWidth(request: SystemsTableColumnWidthReque
 		values: getColumnValues(request),
 		min: limits.min,
 		max: limits.max,
-		headerControls: request.hasSortControl ? 52 : 36,
+		headerControls: request.hasSortControl ? 64 : 44,
 		cellPadding: 24 + (request.id === "system" ? ROW_HANDLE_WIDTH : 0),
 	})
 }

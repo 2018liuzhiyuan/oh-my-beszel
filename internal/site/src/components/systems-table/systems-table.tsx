@@ -247,8 +247,29 @@ export default function SystemsTable() {
 						</CardDescription>
 					</div>
 
-					<div className="flex gap-2 ms-auto w-full md:w-80">
-						<div className="relative flex-1">
+					<div className="flex flex-nowrap gap-2 ms-auto w-full md:w-auto items-center">
+						{(downSystemsLength > 0 || statusFilter !== "all") && (
+							<Button
+								type="button"
+								variant={statusFilter === "down" ? "destructive" : "outline"}
+								size="sm"
+								className="h-9 px-2.5 shrink-0 gap-1.5"
+								onClick={() => setStatusFilter(statusFilter === "down" ? "all" : "down")}
+							>
+								<span
+									className={cn(
+										"size-2 rounded-full",
+										statusFilter === "down" ? "bg-destructive-foreground" : downSystemsLength > 0 ? "bg-red-500" : "bg-muted-foreground"
+									)}
+								/>
+								{statusFilter === "all" || statusFilter === "down" ? (
+									<Trans>Down ({downSystemsLength})</Trans>
+								) : (
+									<Trans>All Systems</Trans>
+								)}
+							</Button>
+						)}
+						<div className="relative flex-1 min-w-0 md:w-64">
 							<Input
 								placeholder={t`Filter...`}
 								onChange={(e) => setFilter(e.target.value)}

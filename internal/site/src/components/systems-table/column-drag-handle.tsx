@@ -31,9 +31,9 @@ export function ColumnDragHandle({ label }: ColumnDragHandleProps) {
 			data-column-drag-handle
 			aria-label={label}
 			title={label}
-			className="inline-flex size-7 shrink-0 touch-none items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing motion-reduce:transition-none"
+			className="inline-flex size-5 shrink-0 touch-none items-center justify-center rounded-sm text-muted-foreground/60 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing motion-reduce:transition-none"
 		>
-			<GripVerticalIcon className="size-4" aria-hidden="true" />
+			<GripVerticalIcon className="size-3.5" aria-hidden="true" />
 		</button>
 	)
 }

@@ -18,9 +18,11 @@ import { t } from "@lingui/core/macro"
 import { Plural, Trans } from "@lingui/react/macro"
 import { useStore } from "@nanostores/react"
 import { useEffect, useMemo, useState } from "react"
+import { cn } from "@/lib/utils"
 import { AlertDismissButton } from "./alert-dismiss-button"
 import { Link } from "./router"
 import { Alert, AlertTitle, AlertDescription } from "./ui/alert"
+import { Button } from "./ui/button"
 import { Card, CardHeader, CardTitle, CardContent } from "./ui/card"
 
 export const ActiveAlerts = () => {
@@ -41,20 +43,41 @@ export const ActiveAlerts = () => {
 		return keys
 	}, [alerts])
 
-	const activeAlerts = useMemo(() => {
-		const activeAlerts: AlertRecord[] = []
+	const { activeAlerts, snoozedCount } = useMemo(() => {
+		const active: AlertRecord[] = []
+		let snoozed = 0
 
 		for (const systemId of Object.keys(alerts)) {
 			for (const alert of alerts[systemId].values()) {
-				const snoozedUntil = snoozes[alertSnoozeKey(alert)]
-				if (alert.triggered && alert.name in alertInfo && !isAlertSnoozed(snoozedUntil, now)) {
-					activeAlerts.push(alert)
+				const systemStatus = systems[alert.system]?.status
+				if (systemStatus === "paused") {
+					continue
+				}
+				if (alert.name === "Status" && (systemStatus === "up" || systemStatus === "pending")) {
+					continue
+				}
+				if (!alert.triggered || !(alert.name in alertInfo)) {
+					continue
+				}
+				if (isAlertSnoozed(snoozes[alertSnoozeKey(alert)], now)) {
+					snoozed++
+				} else {
+					active.push(alert)
 				}
 			}
 		}
 
-		return activeAlerts
-	}, [alerts, now, snoozes])
+		// Show offline Status alerts first, then sort by system name.
+		active.sort((a, b) => {
+			if (a.name === "Status" && b.name !== "Status") return -1
+			if (a.name !== "Status" && b.name === "Status") return 1
+			const nameA = systems[a.system]?.name ?? a.system
+			const nameB = systems[b.system]?.name ?? b.system
+			return nameA.localeCompare(nameB)
+		})
+
+		return { activeAlerts: active, snoozedCount: snoozed }
+	}, [alerts, now, snoozes, systems])
 
 	useEffect(() => {
 		setSnoozes(readAlertSnoozes(localStorage, snoozesStorageKey))
@@ -89,35 +112,82 @@ export const ActiveAlerts = () => {
 		})
 	}
 
-	if (activeAlerts.length === 0) {
+	function restoreSnoozedAlerts() {
+		setSnoozes({})
+		writeAlertSnoozes(localStorage, snoozesStorageKey, {})
+	}
+
+	if (activeAlerts.length === 0 && snoozedCount === 0) {
 		return null
 	}
 	return (
 		<Card>
-			<CardHeader className="pb-4 px-2 sm:px-6 max-sm:pt-5 max-sm:pb-1">
-				<div className="px-2 sm:px-1">
-					<CardTitle>
+			<CardHeader
+				className={cn(
+					"px-2 sm:px-6",
+					activeAlerts.length > 0 ? "pb-4 max-sm:pt-5 max-sm:pb-1" : "py-3"
+				)}
+			>
+				<div className="px-2 sm:px-1 flex flex-wrap items-center justify-between gap-2">
+					<CardTitle className={cn(activeAlerts.length === 0 && "text-sm font-medium text-muted-foreground")}>
 						<Trans>Alerts</Trans>
+						{activeAlerts.length > 0 && (
+							<span className="ms-2 inline-flex items-center rounded-full bg-red-500/10 px-2 py-0.5 text-xs font-medium tabular-nums text-red-600 dark:text-red-400">
+								{activeAlerts.length}
+							</span>
+						)}
 					</CardTitle>
+					{snoozedCount > 0 && (
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+							onClick={restoreSnoozedAlerts}
+						>
+							<Trans>Restore snoozed ({snoozedCount})</Trans>
+						</Button>
+					)}
 				</div>
 			</CardHeader>
-			<CardContent className="max-sm:p-2">
-				{activeAlerts.length > 0 && (
+			{activeAlerts.length > 0 && (
+				<CardContent className="max-sm:p-2">
 					<div className="grid sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-3">
 						{activeAlerts.map((alert) => {
 							const info = alertInfo[alert.name as keyof typeof alertInfo]
+							const isStatusAlert = alert.name === "Status"
+							const statusInfo = isStatusAlert ? systems[alert.system]?.status_info?.trim() : ""
 							return (
 								<Alert
 									key={alert.id}
-									className="hover:-translate-y-px duration-200 bg-transparent border-foreground/10 hover:shadow-md shadow-black/5 pe-11"
+									className={cn(
+										"hover:-translate-y-px duration-200 border-foreground/10 border-s-[3px] hover:shadow-md shadow-black/5 pe-11",
+										isStatusAlert
+											? "border-s-red-500 bg-red-500/[0.04]"
+											: "border-s-amber-500 bg-amber-500/[0.04]"
+									)}
 								>
-									<info.icon className="h-4 w-4" />
+									<info.icon
+										className={cn(
+											"h-4 w-4",
+											isStatusAlert ? "text-red-600 dark:text-red-400" : "text-amber-600 dark:text-amber-400"
+										)}
+									/>
 									<AlertTitle>
 										{systems[alert.system]?.name} {info.name()}
 									</AlertTitle>
 									<AlertDescription>
-										{alert.name === "Status" ? (
-											<Trans>Connection is down</Trans>
+										{isStatusAlert ? (
+											<div className="grid gap-0.5 min-w-0">
+												<span>
+													<Trans>Connection is down</Trans>
+												</span>
+												{statusInfo && (
+													<span className="truncate text-xs text-muted-foreground" title={statusInfo}>
+														{statusInfo}
+													</span>
+												)}
+											</div>
 										) : info.invert ? (
 											<Trans>
 												Below {alert.value}
@@ -140,8 +210,8 @@ export const ActiveAlerts = () => {
 							)
 						})}
 					</div>
-				)}
-			</CardContent>
+				</CardContent>
+			)}
 		</Card>
 	)
 }

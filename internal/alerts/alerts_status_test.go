@@ -141,11 +141,15 @@ func TestStatusAlertRecoveryBeforeDeadline(t *testing.T) {
 	am := hub.AlertManager
 
 	// 1. System goes down
+	system.Set("status", "down")
+	require.NoError(t, hub.SaveNoValidate(system))
 	am.HandleStatusAlerts("down", system)
 	assert.Equal(t, 1, am.GetPendingAlertsCount(), "Alert should be scheduled")
 
 	// 2. System goes up BEFORE delay expires
 	// Triggering HandleStatusAlerts("up") SHOULD NOT send an alert.
+	system.Set("status", "up")
+	require.NoError(t, hub.SaveNoValidate(system))
 	am.HandleStatusAlerts("up", system)
 
 	assert.Equal(t, 0, am.GetPendingAlertsCount(), "Alert should be canceled if system recovers before delay expires")
@@ -223,9 +227,13 @@ func TestHandleStatusAlertsDoesNotSendRecoveryWhileDownIsOnlyPending(t *testing.
 	am := alerts.NewTestAlertManagerWithoutWorker(hub)
 	defer am.Stop()
 
+	system.Set("status", "down")
+	require.NoError(t, hub.SaveNoValidate(system))
 	require.NoError(t, am.HandleStatusAlerts("down", system))
 	assert.Equal(t, 1, am.GetPendingAlertsCount(), "down transition should register a pending alert immediately")
 
+	system.Set("status", "up")
+	require.NoError(t, hub.SaveNoValidate(system))
 	require.NoError(t, am.HandleStatusAlerts("up", system))
 	assert.Zero(t, am.GetPendingAlertsCount(), "recovery should cancel the pending down alert")
 	assert.Equal(t, initialEmailCount, hub.TestMailer.TotalSend(), "recovery notification should not be sent before a down alert triggers")
@@ -269,11 +277,15 @@ func TestStatusAlertTimerCancellationPreventsBoundaryDelivery(t *testing.T) {
 		am := alerts.NewTestAlertManagerWithoutWorker(hub)
 		defer am.Stop()
 
+		system.Set("status", "down")
+		require.NoError(t, hub.SaveNoValidate(system))
 		require.NoError(t, am.HandleStatusAlerts("down", system))
 		assert.Equal(t, 1, am.GetPendingAlertsCount(), "down transition should register a pending alert immediately")
 		require.True(t, am.ResetPendingAlertTimer(alert.Id, 25*time.Millisecond), "test should shorten the pending alert timer")
 
 		time.Sleep(10 * time.Millisecond)
+		system.Set("status", "up")
+		require.NoError(t, hub.SaveNoValidate(system))
 		require.NoError(t, am.HandleStatusAlerts("up", system))
 		assert.Zero(t, am.GetPendingAlertsCount(), "recovery should remove the pending alert before the timer callback runs")
 
@@ -320,6 +332,10 @@ func TestStatusAlertDownFiresAfterDelayExpires(t *testing.T) {
 	initialEmailCount := hub.TestMailer.TotalSend()
 	am := alerts.NewTestAlertManagerWithoutWorker(hub)
 	defer am.Stop()
+
+	// Persist down status to match onRecordAfterUpdateSuccess in production.
+	system.Set("status", "down")
+	require.NoError(t, hub.SaveNoValidate(system))
 
 	require.NoError(t, am.HandleStatusAlerts("down", system))
 	assert.Equal(t, 1, am.GetPendingAlertsCount(), "alert should be pending after system goes down")
@@ -548,6 +564,8 @@ func TestStatusAlertDuplicateDownCallIsIdempotent(t *testing.T) {
 	am := alerts.NewTestAlertManagerWithoutWorker(hub)
 	defer am.Stop()
 
+	system.Set("status", "down")
+	require.NoError(t, hub.SaveNoValidate(system))
 	require.NoError(t, am.HandleStatusAlerts("down", system))
 	require.NoError(t, am.HandleStatusAlerts("down", system))
 	require.NoError(t, am.HandleStatusAlerts("down", system))
@@ -1006,6 +1024,10 @@ func TestCancelPendingStatusAlertsClearsAllAlertsForSystem(t *testing.T) {
 	initialEmailCount := hub.TestMailer.TotalSend()
 
 	// Both systems go down
+	system1.Set("status", "down")
+	require.NoError(t, hub.SaveNoValidate(system1))
+	system2.Set("status", "down")
+	require.NoError(t, hub.SaveNoValidate(system2))
 	require.NoError(t, am.HandleStatusAlerts("down", system1))
 	require.NoError(t, am.HandleStatusAlerts("down", system2))
 	assert.Equal(t, 2, am.GetPendingAlertsCount(), "both systems should have pending alerts")
@@ -1020,4 +1042,79 @@ func TestCancelPendingStatusAlertsClearsAllAlertsForSystem(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, processed, 1, "only the non-paused system's alert should be processed")
 	assert.Equal(t, initialEmailCount+1, hub.TestMailer.TotalSend(), "only system2 should send a down notification")
+}
+
+func TestProcessPendingAlertSkipsWhenSystemAlreadyUp(t *testing.T) {
+	hub, user := beszelTests.GetHubWithUser(t)
+	defer hub.Cleanup()
+
+	setStatusAlertEmail(t, hub, user.Id, "admin@example.com")
+
+	systems, err := beszelTests.CreateSystems(hub, 1, user.Id, "down")
+	require.NoError(t, err)
+	system := systems[0]
+
+	alert, err := beszelTests.CreateRecord(hub, "alerts", map[string]any{
+		"name":      "Status",
+		"system":    system.Id,
+		"user":      user.Id,
+		"triggered": false,
+		"min":       5,
+	})
+	require.NoError(t, err)
+
+	am := alerts.NewTestAlertManagerWithoutWorker(hub)
+	defer am.Stop()
+	initialEmailCount := hub.TestMailer.TotalSend()
+
+	require.NoError(t, am.HandleStatusAlerts("down", system))
+	assert.Equal(t, 1, am.GetPendingAlertsCount())
+
+	// Simulate recovery racing ahead of timer cancellation.
+	system.Set("status", "up")
+	require.NoError(t, hub.SaveNoValidate(system))
+
+	am.ForceExpirePendingAlerts()
+	_, err = am.ProcessPendingAlerts()
+	require.NoError(t, err)
+
+	refreshed, err := hub.FindRecordById("alerts", alert.Id)
+	require.NoError(t, err)
+	assert.False(t, refreshed.GetBool("triggered"), "down alert must not fire once system is already up")
+	assert.Equal(t, initialEmailCount, hub.TestMailer.TotalSend(), "no down notification should be sent after recovery")
+}
+
+func TestHandleSystemUpResolvesTriggeredEvenWithPendingAlert(t *testing.T) {
+	hub, user := beszelTests.GetHubWithUser(t)
+	defer hub.Cleanup()
+
+	setStatusAlertEmail(t, hub, user.Id, "admin@example.com")
+
+	systems, err := beszelTests.CreateSystems(hub, 1, user.Id, "down")
+	require.NoError(t, err)
+	system := systems[0]
+
+	alert, err := beszelTests.CreateRecord(hub, "alerts", map[string]any{
+		"name":      "Status",
+		"system":    system.Id,
+		"user":      user.Id,
+		"triggered": true,
+		"min":       5,
+	})
+	require.NoError(t, err)
+
+	am := alerts.NewTestAlertManagerWithoutWorker(hub)
+	defer am.Stop()
+
+	require.NoError(t, am.HandleStatusAlerts("down", system))
+	assert.Equal(t, 1, am.GetPendingAlertsCount())
+
+	system.Set("status", "up")
+	require.NoError(t, hub.SaveNoValidate(system))
+	require.NoError(t, am.HandleStatusAlerts("up", system))
+
+	refreshed, err := hub.FindRecordById("alerts", alert.Id)
+	require.NoError(t, err)
+	assert.False(t, refreshed.GetBool("triggered"), "triggered alert should be cleared even if a pending timer existed")
+	assert.Equal(t, 0, am.GetPendingAlertsCount())
 }

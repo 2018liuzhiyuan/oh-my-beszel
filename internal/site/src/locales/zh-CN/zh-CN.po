@@ -736,7 +736,7 @@ msgstr "{extraFsName}的磁盘使用"
 
 #: src/components/active-alerts.tsx
 msgid "Dismiss alert"
-msgstr "关闭警报"
+msgstr "暂忽略警报"
 
 #: src/components/routes/settings/notifications.tsx
 msgid "Dismissed alert reminder"
@@ -1032,7 +1032,7 @@ msgstr "GPU 显存"
 #. GPU utilization, systems table column
 #: src/components/systems-table/systems-table-columns.tsx
 msgid "GPU_util"
-msgstr "GPU利用率"
+msgstr "GPU"
 
 #: src/components/routes/system/info-bar.tsx
 #: src/components/systems-table/systems-table.tsx
@@ -2242,7 +2242,7 @@ msgstr "显存"
 #. Free VRAM of the GPU with the most VRAM, systems table column
 #: src/components/systems-table/systems-table-columns.tsx
 msgid "VRAM Free"
-msgstr "闲置显存"
+msgstr "空余显存"
 
 #: src/components/routes/system/chart-card.tsx
 msgid "Waiting for enough records to display"
@@ -2292,6 +2292,14 @@ msgstr "Windows 安装命令"
 #: src/components/routes/system/disk-io-sheet.tsx
 msgid "Write"
 msgstr "写入"
+
+#: src/components/routes/system/info-bar.tsx
+msgid "Last reported before disconnect"
+msgstr "断开前最后上报的数据"
+
+#: src/components/active-alerts.tsx
+msgid "Restore snoozed ({snoozedCount})"
+msgstr "恢复已忽略 ({snoozedCount})"
 
 #: src/components/routes/settings/layout.tsx
 msgid "YAML Config"

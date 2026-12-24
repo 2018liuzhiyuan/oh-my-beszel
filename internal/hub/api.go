@@ -1,6 +1,9 @@
 package hub
 
 import (
+	"database/sql"
+	"errors"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"time"
@@ -51,6 +54,11 @@ func (h *Hub) registerMiddlewares(se *core.ServeEvent) {
 		}
 		isAuthRefresh := e.Request.URL.Path == "/api/collections/users/auth-refresh" && e.Request.Method == http.MethodPost
 		e.Auth, err = e.App.FindAuthRecordByEmail("users", email)
+		// Log on auth refresh only: the login page sends one per attempt,
+		// while this middleware runs on every request.
+		if isAuthRefresh && errors.Is(err, sql.ErrNoRows) {
+			slog.Warn("No user matches the automatic login email, showing the login form", "email", email)
+		}
 		if err != nil || !isAuthRefresh {
 			return e.Next()
 		}
@@ -67,6 +75,9 @@ func (h *Hub) registerMiddlewares(se *core.ServeEvent) {
 	}
 	// authenticate with trusted header
 	if trustedHeader, _ := utils.GetEnv("TRUSTED_AUTH_HEADER"); trustedHeader != "" {
+		if trustedProxies, _ := utils.GetEnv("TRUSTED_PROXY_IPS"); trustedProxies == "" {
+			slog.Warn("TRUSTED_AUTH_HEADER is set without TRUSTED_PROXY_IPS: the header is trusted from any client that can reach the hub", "header", trustedHeader)
+		}
 		se.Router.BindFunc(func(e *core.RequestEvent) error {
 			return authorizeRequestWithEmail(e, e.Request.Header.Get(trustedHeader))
 		})

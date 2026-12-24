@@ -434,12 +434,12 @@ function sortableHeader(context: HeaderContext<SystemRecord, unknown>) {
 	return (
 		<div
 			className={cn(
-				"flex h-12 min-w-0 items-center ps-1.5 pe-1 text-sm duration-50",
+				"flex h-12 min-w-0 items-center ps-1 pe-0.5 text-sm duration-50",
 				isSorted && "bg-accent/70 light:bg-accent text-accent-foreground/90"
 			)}
 		>
 			<ColumnDragHandle label={t`Drag to reorder`} />
-			{Icon && <Icon className="ms-1 me-1 size-3.5 shrink-0" />}
+			{Icon && <Icon className="ms-0.5 me-1 size-3.5 shrink-0 opacity-80" />}
 			<span className="min-w-0 flex-1 truncate" title={name()}>
 				{name()}
 			</span>
@@ -447,7 +447,7 @@ function sortableHeader(context: HeaderContext<SystemRecord, unknown>) {
 				<Button
 					variant="ghost"
 					size="icon"
-					className="ms-0.5 size-6 shrink-0"
+					className="ms-0.5 size-5 shrink-0"
 					aria-label={name()}
 					title={name()}
 					onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}

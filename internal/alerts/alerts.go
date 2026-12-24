@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/henrygd/beszel/internal/email"
 	"github.com/nicholas-fedor/shoutrrr"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -24,6 +25,7 @@ type AlertManager struct {
 	stopOnce      sync.Once
 	lifecycleMu   sync.Mutex
 	lifecycleWG   sync.WaitGroup
+	statusMu      sync.Mutex
 	activeWork    int
 	stopped       bool
 	pendingAlerts sync.Map
@@ -275,6 +277,17 @@ func (am *AlertManager) SendAlert(data AlertMessageData) error {
 			Name:    am.hub.Settings().Meta.SenderName,
 		},
 	}
+	if html, err := email.RenderAlert(email.Alert{
+		Title:        data.Title,
+		Message:      data.Message,
+		Link:         data.Link,
+		LinkText:     data.LinkText,
+		SettingsLink: am.hub.MakeLink("settings", "notifications"),
+	}); err != nil {
+		am.hub.Logger().Error("Failed to render email alert HTML", "err", err)
+	} else {
+		message.HTML = html
+	}
 	err = am.hub.NewMailClient().Send(&message)
 	if err != nil {
 		return err
@@ -343,6 +356,9 @@ func (am *AlertManager) setAlertTriggered(alert CachedAlertData, triggered bool)
 	alertRecord, err := am.hub.FindRecordById("alerts", alert.Id)
 	if err != nil {
 		return err
+	}
+	if alertRecord.GetBool("triggered") == triggered {
+		return nil
 	}
 	alertRecord.Set("triggered", triggered)
 	return am.hub.Save(alertRecord)

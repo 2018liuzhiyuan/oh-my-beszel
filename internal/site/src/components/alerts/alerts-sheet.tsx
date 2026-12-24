@@ -16,7 +16,7 @@ import { toast } from "@/components/ui/use-toast"
 import { alertInfo } from "@/lib/alerts"
 import { pb } from "@/lib/api"
 import { $alerts, $systems } from "@/lib/stores"
-import { cn, debounce } from "@/lib/utils"
+import { cn, debounceByKey } from "@/lib/utils"
 import type { AlertInfo, AlertRecord, SystemRecord } from "@/types"
 
 const Slider = lazy(() => import("@/components/ui/slider"))
@@ -36,14 +36,16 @@ const failedUpdateToast = (error: unknown) => {
 	})
 }
 
-/** Create or update alerts for a given name and systems */
-const upsertAlerts = debounce(
+/** Create or update alerts for a given name and systems (debounced per alert name) */
+const upsertAlerts = debounceByKey(
 	async ({ name, value, min, systems }: { name: string; value: number; min: number; systems: string[] }) => {
 		try {
 			await pb.send<{ success: boolean }>(endpoint, {
 				method: "POST",
 				// overwrite is always true because we've done filtering client side
 				body: { name, value, min, systems, overwrite: true },
+				// scope auto-cancellation per alert so saving one alert doesn't abort another
+				requestKey: `POST:${name}`,
 			})
 		} catch (error) {
 			failedUpdateToast(error)
@@ -52,12 +54,13 @@ const upsertAlerts = debounce(
 	alertDebounce
 )
 
-/** Delete alerts for a given name and systems */
-const deleteAlerts = debounce(async ({ name, systems }: { name: string; systems: string[] }) => {
+/** Delete alerts for a given name and systems (debounced per alert name) */
+const deleteAlerts = debounceByKey(async ({ name, systems }: { name: string; systems: string[] }) => {
 	try {
 		await pb.send<{ success: boolean }>(endpoint, {
 			method: "DELETE",
 			body: { name, systems },
+			requestKey: `DELETE:${name}`,
 		})
 	} catch (error) {
 		failedUpdateToast(error)
@@ -141,21 +144,21 @@ export const AlertDialogContent = memo(function AlertDialogContent({ system }: {
 				</DialogDescription>
 			</DialogHeader>
 			<Tabs defaultValue="system" onValueChange={setCurrentTab}>
-				<div className="flex items-center justify-between mb-1 -mt-0.5">
-					<TabsList>
-						<TabsTrigger value="system">
-							<ServerIcon className="me-2 h-3.5 w-3.5" />
-							<span className="truncate max-w-60">{system.name}</span>
+				<div className="flex flex-wrap items-center justify-between gap-2 mb-1 -mt-0.5 min-w-0">
+					<TabsList className="max-w-full min-w-0">
+						<TabsTrigger value="system" className="min-w-0">
+							<ServerIcon className="me-1.5 h-3.5 w-3.5 shrink-0" />
+							<span className="truncate max-w-44 sm:max-w-60">{system.name}</span>
 						</TabsTrigger>
-						<TabsTrigger value="global">
-							<GlobeIcon className="me-1.5 h-3.5 w-3.5" />
+						<TabsTrigger value="global" className="shrink-0">
+							<GlobeIcon className="me-1.5 h-3.5 w-3.5 shrink-0" />
 							<Trans>All Systems</Trans>
 						</TabsTrigger>
 					</TabsList>
 					{systemsWithAlerts.length > 0 && currentTab === "system" && (
 						<DropdownMenu>
 							<DropdownMenuTrigger asChild>
-								<Button variant="ghost" size="sm" className="text-muted-foreground text-xs gap-1.5">
+								<Button variant="ghost" size="sm" className="text-muted-foreground text-xs gap-1.5 shrink-0 ms-auto">
 									<Trans context="Copy alerts from another system">Copy from</Trans>
 									<ChevronDownIcon className="h-3.5 w-3.5" />
 								</Button>
@@ -267,7 +270,7 @@ export function AlertContent({
 	function sendUpsert(min: number, value: number) {
 		const systems = getSystemIds()
 		systems.length &&
-			upsertAlerts({
+			upsertAlerts(alertKey, {
 				name: alertKey,
 				value,
 				min,
@@ -299,7 +302,7 @@ export function AlertContent({
 							sendUpsert(min, value)
 						} else {
 							// if unchecked, delete alert (unless global and overwriteExisting is false)
-							deleteAlerts({ name: alertKey, systems: getSystemIds() })
+							deleteAlerts(alertKey, { name: alertKey, systems: getSystemIds() })
 							// when force deleting all alerts of a type, also remove them from initialAlertsState
 							if (overwriteExisting) {
 								for (const curAlerts of Object.values(initialAlertsState)) {

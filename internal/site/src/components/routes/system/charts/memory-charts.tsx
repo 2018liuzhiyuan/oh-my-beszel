@@ -142,11 +142,12 @@ export function SwapChart({
 	if (!hasSwapData) {
 		return null
 	}
+	const totalSwap = toFixedFloat(chartData.systemStats.at(-1)?.stats.s ?? 0.04, 2)
 	return (
 		<ChartCard empty={dataEmpty} grid={grid} title={t`Swap Usage`} description={t`Swap space used by the system`}>
 			<AreaChartDefault
 				chartData={chartData}
-				domain={[0, () => toFixedFloat(chartData.systemStats.at(-1)?.stats.s ?? 0.04, 2)]}
+				domain={[0, totalSwap]}
 				contentFormatter={({ value }) => {
 					// mem values are supplied as GB
 					const { value: convertedValue, unit } = formatBytes(value * 1024, false, Unit.Bytes, true)

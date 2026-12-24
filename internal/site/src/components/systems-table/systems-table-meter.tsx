@@ -1,3 +1,4 @@
+import { t } from "@lingui/core/macro"
 import { useStore } from "@nanostores/react"
 import { MeterState, SystemStatus } from "@/lib/enums"
 import { $userSettings } from "@/lib/stores"
@@ -30,15 +31,22 @@ export function TableCellWithMeter(info: MeterCellContext) {
 		return null
 	}
 	const val = Number(rawValue) || 0
+	const status = info.row.original.status
 	const threshold = getMeterStateByThresholds(val, colorWarn, colorCrit)
 	const meterClass = cn(
-		(info.row.original.status !== SystemStatus.Up && STATUS_COLORS.paused) ||
+		(status !== SystemStatus.Up && STATUS_COLORS.paused) ||
 			(threshold === MeterState.Good && STATUS_COLORS.up) ||
 			(threshold === MeterState.Warn && STATUS_COLORS.pending) ||
 			STATUS_COLORS.down
 	)
 	return (
-		<div className="flex gap-2 items-center tabular-nums tracking-tight w-full min-w-0">
+		<div
+			className={cn(
+				"flex gap-2 items-center tabular-nums tracking-tight w-full min-w-0",
+				status === SystemStatus.Down && "text-muted-foreground"
+			)}
+			title={status === SystemStatus.Down ? t`Last reported before disconnect` : undefined}
+		>
 			<span className="min-w-8 shrink-0">{decimalString(val, val >= 10 ? 1 : 2)}%</span>
 			<MeterBar value={val} fillClassName={meterClass} />
 		</div>
