@@ -133,7 +133,8 @@ func (c *nvmlCollector) init() error {
 
 func (c *nvmlCollector) start() {
 	defer nvmlShutdown()
-	ticker := time.Tick(3 * time.Second)
+	c.collect()
+	ticker := time.Tick(c.gm.interval())
 
 	for range ticker {
 		c.collect()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/henrygd/beszel/internal/hub/ws"
@@ -44,19 +45,20 @@ var errSystemExists = errors.New("system exists")
 // SystemManager manages a collection of monitored systems and their connections.
 // It handles system lifecycle, status updates, and maintains both SSH and WebSocket connections.
 type SystemManager struct {
-	hub           hubLike                               // Hub interface for database and alert operations
-	systems       *store.Store[string, *System]         // Thread-safe store of active systems
-	sshConfig     *ssh.ClientConfig                     // SSH client configuration for system connections
-	smartFetchMap *expirymap.ExpiryMap[smartFetchState] // Stores last SMART fetch time/result; TTL is only for cleanup
-	ctx           context.Context
-	cancel        context.CancelFunc
-	samplerStop   chan struct{} // Stops the GpuMemoryFree sampler goroutine
-	samplerOnce   sync.Once
-	lifecycleMu   sync.Mutex
-	updaterCount  int
-	updatersDone  <-chan struct{}
-	updatersClose chan struct{}
-	stopped       bool
+	hub            hubLike                               // Hub interface for database and alert operations
+	systems        *store.Store[string, *System]         // Thread-safe store of active systems
+	sshConfig      *ssh.ClientConfig                     // SSH client configuration for system connections
+	smartFetchMap  *expirymap.ExpiryMap[smartFetchState] // Stores last SMART fetch time/result; TTL is only for cleanup
+	ctx            context.Context
+	cancel         context.CancelFunc
+	samplerStop    chan struct{} // Stops the GpuMemoryFree sampler goroutine
+	samplerOnce    sync.Once
+	realtimeActive atomic.Bool
+	lifecycleMu    sync.Mutex
+	updaterCount   int
+	updatersDone   <-chan struct{}
+	updatersClose  chan struct{}
+	stopped        bool
 }
 
 // hubLike defines the interface requirements for the hub dependency.
@@ -97,6 +99,9 @@ func (sm *SystemManager) sampleGpuFree() {
 		case <-sm.samplerStop:
 			return
 		case <-ticker.C:
+			if sm.realtimeActive.Swap(false) {
+				sm.fetchRealtimeDataAndNotify()
+			}
 			for _, sys := range sm.systems.Values() {
 				if sys.statusValue() != up {
 					continue
@@ -176,7 +181,6 @@ func (sm *SystemManager) bindEventHooks() {
 	sm.hub.OnRecordAfterDeleteSuccess("systems").BindFunc(sm.onRecordAfterDeleteSuccess)
 	sm.hub.OnRecordAfterUpdateSuccess("fingerprints").BindFunc(sm.onTokenRotated)
 	sm.hub.OnRealtimeSubscribeRequest().BindFunc(sm.onRealtimeSubscribeRequest)
-	sm.hub.OnRealtimeConnectRequest().BindFunc(sm.onRealtimeConnectRequest)
 	sm.hub.OnTerminate().BindFunc(sm.onTerminate)
 }
 
@@ -275,7 +279,11 @@ func (sm *SystemManager) onRecordAfterUpdateSuccess(e *core.RecordEvent) error {
 		sm.hub.CancelPendingStatusAlerts(e.Record.Id)
 		// Resume monitoring, preferring existing WebSocket connection
 		if ok && system.WsConn != nil {
-			go system.update()
+			system.historyBackfillNeeded.Store(true)
+			select {
+			case system.resume <- struct{}{}:
+			default:
+			}
 			return e.Next()
 		}
 		// Start new monitoring session
@@ -335,6 +343,8 @@ func (sm *SystemManager) AddSystem(sys *System) error {
 	sys.manager = sm
 	sys.ctx, sys.cancel = sys.getContext(sm.ctx)
 	sys.setData(&system.CombinedData{})
+	sys.resume = make(chan struct{}, 1)
+	sys.historyBackfillNeeded.Store(true)
 	sm.systems.Set(sys.Id, sys)
 
 	// Start monitoring in background
@@ -404,7 +414,6 @@ func (sm *SystemManager) AddRecord(record *core.Record, system *System) (err err
 	system.Host = record.GetString("host")
 	system.Port = record.GetString("port")
 	system.SSHConfigPath = record.GetString("ssh_config")
-
 	return sm.AddSystem(system)
 }
 

@@ -26,7 +26,7 @@ import type {
 	SystemStatsRecord,
 } from "@/types"
 import { navigate } from "../../router"
-import { appendData, cache, getStats, getTimeData, makeContainerData, makeContainerPoint } from "./chart-data"
+import { appendData, cache, getStats, getTimeData, makeContainerData, makeContainerPoint, rememberStats, statsKey } from "./chart-data"
 
 export type SystemData = ReturnType<typeof useSystemData>
 
@@ -95,15 +95,21 @@ export function useSystemData(id: string) {
 		if (!system.id || system.info?.m) {
 			return
 		}
+		let active = true
 		pb.collection<SystemDetailsRecord>("system_details")
 			.getOne(system.id, {
 				fields:
 					"hostname,kernel,cores,threads,cpu,os,os_name,arch,memory,podman,ip_addrs,nic_count,nic_speed_mbps,bios_version,bmc_version,sel_entries",
-				headers: {
-					"Cache-Control": "public, max-age=60",
-				},
 			})
-			.then(setDetails)
+			.then((record) => {
+				if (active) setDetails(record)
+			})
+			.catch(() => {
+				if (active) setDetails({} as SystemDetailsRecord)
+			})
+		return () => {
+			active = false
+		}
 	}, [system.id])
 
 	// subscribe to realtime metrics if chart time is 1m
@@ -122,6 +128,7 @@ export function useSystemData(id: string) {
 			.subscribe(
 				`rt_metrics`,
 				(data: { container: ContainerStatsRecord[]; info: SystemInfo; stats: SystemStats }) => {
+					if (!active) return
 					const now = Date.now()
 					const statsPoint = { created: now, stats: data.stats } as SystemStatsRecord
 					const containerPoint =
@@ -175,15 +182,15 @@ export function useSystemData(id: string) {
 	// get stats when system "changes." (Not just system to system,
 	// also when new info comes in via systemManager realtime connection, indicating an update)
 	useEffect(() => {
+		const requestId = ++statsRequestId.current
 		if (!system.id || !chartTime || chartTime === "1m") {
 			return
 		}
 
 		const systemId = system.id
 		const { expectedInterval } = chartTimeData[chartTime]
-		const ss_cache_key = `${systemId}_${chartTime}_system_stats`
-		const cs_cache_key = `${systemId}_${chartTime}_container_stats`
-		const requestId = ++statsRequestId.current
+		const ss_cache_key = statsKey(systemId, chartTime, "system_stats")
+		const cs_cache_key = statsKey(systemId, chartTime, "container_stats")
 
 		const cachedSystemStats = cache.get(ss_cache_key) as SystemStatsRecord[] | undefined
 		const cachedContainerData = cache.get(cs_cache_key) as ChartData["containerData"] | undefined
@@ -208,7 +215,7 @@ export function useSystemData(id: string) {
 			getStats<ContainerStatsRecord>("container_stats", systemId, chartTime),
 		]).then(([systemStats, containerStats]) => {
 			// If another request has been made since this one, ignore the results
-			if (requestId !== statsRequestId.current) {
+			if (requestId !== statsRequestId.current || ss_cache_key !== statsKey(systemId, chartTime, "system_stats")) {
 				return
 			}
 
@@ -218,17 +225,20 @@ export function useSystemData(id: string) {
 			let systemData = (cache.get(ss_cache_key) || []) as SystemStatsRecord[]
 			if (systemStats.status === "fulfilled" && systemStats.value.length) {
 				systemData = appendData(systemData, systemStats.value, 100)
-				cache.set(ss_cache_key, systemData)
+				rememberStats(ss_cache_key, systemData)
 			}
 			setSystemStats(systemData)
 			// make new container stats
 			let containerData = (cache.get(cs_cache_key) || []) as ChartData["containerData"]
 			if (containerStats.status === "fulfilled" && containerStats.value.length) {
 				containerData = appendData(containerData, makeContainerData(containerStats.value), 100)
-				cache.set(cs_cache_key, containerData)
+				rememberStats(cs_cache_key, containerData)
 			}
 			setContainerData(containerData)
 		})
+		return () => {
+			statsRequestId.current++
+		}
 	}, [system, chartTime])
 
 	// keyboard navigation between systems

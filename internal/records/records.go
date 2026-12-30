@@ -88,7 +88,7 @@ func (rm *RecordManager) CreateLongerRecords() {
 		db.NewQuery("SELECT id FROM systems WHERE status='up'").All(&systems)
 
 		// loop through all active systems, time periods, and collections
-		for _, system := range systems {
+		for _, host := range systems {
 			// log.Println("processing system", system.GetString("name"))
 			for i := range longerRecordData {
 				recordData := longerRecordData[i]
@@ -105,7 +105,7 @@ func (rm *RecordManager) CreateLongerRecords() {
 							collection.Id,
 							dbx.NewExp(
 								"system = {:system} AND type = {:type} AND created > {:created}",
-								dbx.Params{"type": recordData.longerType, "system": system.Id, "created": longerRecordPeriod},
+								dbx.Params{"type": recordData.longerType, "system": host.Id, "created": longerRecordPeriod},
 							),
 						)
 						// continue if longer record exists
@@ -114,35 +114,42 @@ func (rm *RecordManager) CreateLongerRecords() {
 						}
 					}
 					// get shorter records from the past x minutes
-					var recordIds RecordIds
+					var rows []StatsRecord
 
 					err := txApp.DB().
-						Select("id").
+						Select("stats").
 						From(collection.Name).
 						AndWhere(dbx.NewExp(
 							"system={:system} AND type={:type} AND created > {:created}",
 							dbx.Params{
 								"type":    recordData.shorterType,
-								"system":  system.Id,
+								"system":  host.Id,
 								"created": shorterRecordPeriod,
 							},
 						)).
-						All(&recordIds)
+						All(&rows)
 
 					// continue if not enough shorter records
-					if err != nil || len(recordIds) < recordData.minShorterRecords {
+					if err != nil || len(rows) < recordData.minShorterRecords {
 						continue
 					}
 					// average the shorter records and create longer record
 					longerRecord := core.NewRecord(collection)
-					longerRecord.Set("system", system.Id)
+					longerRecord.Set("system", host.Id)
 					longerRecord.Set("type", recordData.longerType)
 					switch collection.Name {
 					case "system_stats":
-						longerRecord.Set("stats", rm.AverageSystemStats(db, recordIds))
+						stats := decodeRows[system.Stats](rows)
+						if len(stats) < recordData.minShorterRecords {
+							continue
+						}
+						longerRecord.Set("stats", AverageSystemStatsSlice(stats))
 					case "container_stats":
-
-						longerRecord.Set("stats", rm.AverageContainerStats(db, recordIds))
+						stats := decodeRows[[]container.Stats](rows)
+						if len(stats) < recordData.minShorterRecords {
+							continue
+						}
+						longerRecord.Set("stats", AverageContainerStatsSlice(stats))
 					}
 					if err := txApp.SaveNoValidate(longerRecord); err != nil {
 						slog.Error("failed to save longer record", "err", err)
@@ -157,28 +164,55 @@ func (rm *RecordManager) CreateLongerRecords() {
 	// log.Println("finished creating longer records", "time (ms)", time.Since(start).Milliseconds())
 }
 
-// Calculate the average stats of a list of system_stats records without reflect
-func (rm *RecordManager) AverageSystemStats(db dbx.Builder, records RecordIds) *system.Stats {
-	stats := make([]system.Stats, 0, len(records))
-	var row StatsRecord
-	params := make(dbx.Params, 1)
-	for _, rec := range records {
-		row.Stats = row.Stats[:0]
-		params["id"] = rec.Id
-		db.NewQuery("SELECT stats FROM system_stats WHERE id = {:id}").Bind(params).One(&row)
-		var s system.Stats
-		if err := json.Unmarshal(row.Stats, &s); err != nil {
-			continue
+func decodeRows[T any](rows []StatsRecord) []T {
+	values := make([]T, 0, len(rows))
+	for _, row := range rows {
+		var v T
+		if err := json.Unmarshal(row.Stats, &v); err == nil {
+			values = append(values, v)
 		}
-		stats = append(stats, s)
 	}
-	result := AverageSystemStatsSlice(stats)
-	return &result
+	return values
+}
+
+// Samples from older agents may lack optional metrics. Missing readings
+// do not contribute to the denominator, while an observed zero does.
+type ioAggregate[T [2]float64 | [6]float64] struct {
+	sum, peak T
+	count     int
+}
+
+func (a *ioAggregate[T]) add(v, peak *T) {
+	if v == nil {
+		return
+	}
+	a.count++
+	for i := 0; i < len(*v); i++ {
+		a.sum[i] += (*v)[i]
+		a.peak[i] = max(a.peak[i], (*v)[i])
+		if peak != nil {
+			a.peak[i] = max(a.peak[i], (*peak)[i])
+		}
+	}
+}
+
+func (a *ioAggregate[T]) result() (*T, *T) {
+	if a.count == 0 {
+		return nil, nil
+	}
+	avg := a.sum
+	for i := 0; i < len(avg); i++ {
+		avg[i] = twoDecimals(avg[i] / float64(a.count))
+	}
+	return &avg, &a.peak
 }
 
 // AverageSystemStatsSlice computes the average of a slice of system stats.
 func AverageSystemStatsSlice(records []system.Stats) system.Stats {
 	var sum system.Stats
+	var pressure ioAggregate[[6]float64]
+	var iops ioAggregate[[2]float64]
+	extraIOPS := make(map[string]*ioAggregate[[2]float64])
 	count := float64(len(records))
 	if count == 0 {
 		return sum
@@ -201,6 +235,8 @@ func AverageSystemStatsSlice(records []system.Stats) system.Stats {
 	for i := range records {
 		stats := &records[i]
 
+		pressure.add(stats.IOPressure, stats.MaxIOPressure)
+		iops.add(stats.IOPS, stats.MaxIOPS)
 		sum.Cpu += stats.Cpu
 		// accumulate cpu time breakdowns if present
 		if stats.CpuBreakdown != nil {
@@ -315,6 +351,12 @@ func AverageSystemStatsSlice(records []system.Stats) system.Stats {
 					sum.ExtraFs[key] = &system.FsStats{}
 				}
 				fs := sum.ExtraFs[key]
+				if value.IOPS != nil {
+					if extraIOPS[key] == nil {
+						extraIOPS[key] = &ioAggregate[[2]float64]{}
+					}
+					extraIOPS[key].add(value.IOPS, value.MaxIOPS)
+				}
 				fs.DiskTotal += value.DiskTotal
 				fs.DiskUsed += value.DiskUsed
 				fs.DiskWritePs += value.DiskWritePs
@@ -426,10 +468,15 @@ func AverageSystemStatsSlice(records []system.Stats) system.Stats {
 		}
 	}
 
+	sum.IOPressure, sum.MaxIOPressure = pressure.result()
+	sum.IOPS, sum.MaxIOPS = iops.result()
 	// Average extra filesystem stats
 	if sum.ExtraFs != nil {
 		for key := range sum.ExtraFs {
 			fs := sum.ExtraFs[key]
+			if agg := extraIOPS[key]; agg != nil {
+				fs.IOPS, fs.MaxIOPS = agg.result()
+			}
 			fs.DiskTotal = twoDecimals(fs.DiskTotal / count)
 			fs.DiskUsed = twoDecimals(fs.DiskUsed / count)
 			fs.DiskWritePs = twoDecimals(fs.DiskWritePs / count)
@@ -487,24 +534,6 @@ func AverageSystemStatsSlice(records []system.Stats) system.Stats {
 
 func hasBattery(legacy [2]uint8, batteries map[string]uint8) bool {
 	return legacy != [2]uint8{} || len(batteries) > 0
-}
-
-// Calculate the average stats of a list of container_stats records
-func (rm *RecordManager) AverageContainerStats(db dbx.Builder, records RecordIds) []container.Stats {
-	allStats := make([][]container.Stats, 0, len(records))
-	var row StatsRecord
-	params := make(dbx.Params, 1)
-	for _, rec := range records {
-		row.Stats = row.Stats[:0]
-		params["id"] = rec.Id
-		db.NewQuery("SELECT stats FROM container_stats WHERE id = {:id}").Bind(params).One(&row)
-		var cs []container.Stats
-		if err := json.Unmarshal(row.Stats, &cs); err != nil {
-			return []container.Stats{}
-		}
-		allStats = append(allStats, cs)
-	}
-	return AverageContainerStatsSlice(allStats)
 }
 
 // AverageContainerStatsSlice computes the average of container stats across multiple time periods.

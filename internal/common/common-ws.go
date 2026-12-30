@@ -22,6 +22,8 @@ const (
 	GetSmartData
 	// Request detailed systemd service info from agent
 	GetSystemdInfo
+	// Request buffered historical system stats from agent
+	GetHistory
 	// Add new actions here...
 )
 
@@ -74,4 +76,25 @@ type ContainerInfoRequest struct {
 
 type SystemdInfoRequest struct {
 	ServiceName string `cbor:"0,keyasint"`
+}
+
+// HistoryRequest asks an agent for buffered historical stats strictly newer
+// than SinceUnixSec (UTC Unix seconds).
+type HistoryRequest struct {
+	SinceUnixSec int64  `cbor:"0,keyasint"`
+	Limit        uint16 `cbor:"1,keyasint,omitempty,omitzero"`
+}
+
+// HistorySample stores one timestamped system.Stats snapshot in the agent
+// ring buffer and in GetHistory responses.
+type HistorySample struct {
+	Ts    int64        `cbor:"0,keyasint"`
+	Stats system.Stats `cbor:"1,keyasint"`
+}
+
+// HistoryResponse returns buffered samples in ascending timestamp order.
+type HistoryResponse struct {
+	Samples          []HistorySample `cbor:"0,keyasint,omitempty"`
+	NextSinceUnixSec int64           `cbor:"1,keyasint,omitempty,omitzero"`
+	HasMore          bool            `cbor:"2,keyasint,omitempty,omitzero"`
 }

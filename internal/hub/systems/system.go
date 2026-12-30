@@ -11,6 +11,7 @@ import (
 	"math"
 	"math/rand"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,35 +39,43 @@ import (
 )
 
 type System struct {
-	Id             string `db:"id"`
-	Host           string `db:"host"`
-	Port           string `db:"port"`
-	SSHConfigPath  string `db:"ssh_config"`
-	Status         string `db:"status"`
-	stateMu        sync.RWMutex
-	manager        *SystemManager             // Manager that this system belongs to
-	client         atomic.Pointer[ssh.Client] // SSH client for fetching data
-	sshTransport   *transport.SSHTransport    // SSH transport for requests
-	data           *system.CombinedData       // system data from agent
-	dataMu         sync.RWMutex               // Guards reads/writes of data (sampler reads it every second)
-	ctx            context.Context            // Context for stopping the updater
-	cancel         context.CancelFunc         // Stops and removes system from updater
-	WsConn         *ws.WsConn                 // Handler for agent WebSocket connection
-	agentVersion   semver.Version             // Agent version
-	updateTicker   *time.Ticker               // Ticker for updating the system
-	updaterMu      sync.RWMutex
-	updaterDone    <-chan struct{}
-	detailsFetched atomic.Bool   // True if static system details have been fetched and saved
-	smartFetching  atomic.Bool   // True if SMART devices are currently being fetched
-	smartInterval  time.Duration // Interval for periodic SMART data updates
+	Id                    string `db:"id"`
+	Host                  string `db:"host"`
+	Port                  string `db:"port"`
+	SSHConfigPath         string `db:"ssh_config"`
+	Status                string `db:"status"`
+	stateMu               sync.RWMutex
+	manager               *SystemManager             // Manager that this system belongs to
+	client                atomic.Pointer[ssh.Client] // SSH client for fetching data
+	sshTransport          *transport.SSHTransport    // SSH transport for requests
+	data                  *system.CombinedData       // system data from agent
+	dataMu                sync.RWMutex               // Guards reads/writes of data (sampler reads it every second)
+	ctx                   context.Context            // Context for stopping the updater
+	cancel                context.CancelFunc         // Stops and removes system from updater
+	WsConn                *ws.WsConn                 // Handler for agent WebSocket connection
+	agentVersion          semver.Version             // Agent version
+	updateTicker          *time.Ticker               // Ticker for updating the system
+	updaterMu             sync.RWMutex
+	updaterDone           <-chan struct{}
+	detailsFetched        atomic.Bool // True if static system details have been fetched and saved
+	realtimeFetching      atomic.Bool
+	smartFetching         atomic.Bool   // True if SMART devices are currently being fetched
+	smartInterval         time.Duration // Interval for periodic SMART data updates
+	historyBackfillNeeded atomic.Bool   // True on start or after reconnect to check for offline gaps
+	historyBackfilling    atomic.Bool
+	historySince          atomic.Int64
+	historyWG             sync.WaitGroup
+	resume                chan struct{}
 }
 
 func (sm *SystemManager) NewSystem(systemId string) *System {
 	system := &System{
-		Id:   systemId,
-		data: &system.CombinedData{},
+		Id:      systemId,
+		manager: sm,
+		data:    &system.CombinedData{},
 	}
 	system.ctx, system.cancel = system.getContext(sm.ctx)
+	system.historyBackfillNeeded.Store(true)
 	return system
 }
 
@@ -114,6 +123,7 @@ var pollBackoff = [...]time.Duration{5 * time.Second, 10 * time.Second, 20 * tim
 // It first fetches the data from the agent then updates the records.
 // If the data is not found or the system is down, it sets the system down.
 func (sys *System) StartUpdater() {
+	defer sys.historyWG.Wait()
 	// Channel that can be used to set the system down. Currently only used to
 	// allow a short delay for reconnection after websocket connection is closed.
 	var downChan chan struct{}
@@ -176,6 +186,8 @@ func (sys *System) StartUpdater() {
 		select {
 		case <-sys.ctx.Done():
 			return
+		case <-sys.resume:
+			poll()
 		case <-sys.updateTicker.C:
 			poll()
 		case <-downChan:
@@ -218,15 +230,28 @@ func (sys *System) update() error {
 	setDashboardMaxTemperature(data)
 	sys.setData(data)
 
+	// snapshot latest stored timestamp before inserting the current sample so
+	// offline gaps can be detected and backfilled without extra requests when online
+	prevLatestUnix, checkHistory := sys.beginHistoryCheck()
+
 	// create system records
 	_, err = sys.createRecords(data)
+	if checkHistory {
+		if err != nil {
+			sys.historyBackfillNeeded.Store(true)
+		} else {
+			sys.maybeBackfillHistory(prevLatestUnix)
+		}
+	}
 
 	// if details were included and fetched successfully, mark details as fetched and update smart interval if set by agent
 	if err == nil && data.Details != nil {
 		sys.detailsFetched.Store(true)
 		// update smart interval if it's set on the agent side
 		if data.Details.SmartInterval > 0 {
+			sys.stateMu.Lock()
 			sys.smartInterval = data.Details.SmartInterval
+			sys.stateMu.Unlock()
 			sys.manager.hub.Logger().Info("SMART interval updated from agent details", "system", sys.Id, "interval", sys.smartInterval.String())
 			// make sure we reset expiration of lastFetch to remain as long as the new smart interval
 			// to prevent premature expiration leading to new fetch if interval is different.
@@ -236,15 +261,9 @@ func (sys *System) update() error {
 
 	// Fetch and save SMART devices when system first comes online or at intervals
 	if backgroundSmartFetchEnabled() && sys.detailsFetched.Load() {
-		if sys.smartInterval <= 0 {
-			sys.smartInterval = time.Hour
-		}
-		if sys.shouldFetchSmart() && sys.smartFetching.CompareAndSwap(false, true) {
-			sys.manager.hub.Logger().Info("SMART fetch", "system", sys.Id, "interval", sys.smartInterval.String())
-			go func() {
-				defer sys.smartFetching.Store(false)
-				_ = sys.FetchAndSaveSmartDevices()
-			}()
+		if sys.beginSmartFetch(false) {
+			sys.manager.hub.Logger().Info("SMART fetch", "system", sys.Id, "interval", sys.smartFetchInterval().String())
+			go sys.fetchAndSaveSmartDevices()
 		}
 	}
 
@@ -518,22 +537,30 @@ func (sys *System) getRecord(app core.App) (*core.Record, error) {
 // HasUser checks if the given user is in the system's users list.
 // Returns true if SHARE_ALL_SYSTEMS is enabled (any authenticated user can access any system).
 func (sys *System) HasUser(app core.App, user *core.Record) bool {
-	if user == nil {
-		return false
-	}
+	return sys.access(app).allows(user)
+}
+
+type systemAccess struct {
+	shared bool
+	users  []string
+}
+
+func (a systemAccess) allows(user *core.Record) bool {
+	return user != nil && user.Id != "" && (a.shared || slices.Contains(a.users, user.Id))
+}
+
+func (sys *System) access(app core.App) systemAccess {
 	if v, _ := utils.GetEnv("SHARE_ALL_SYSTEMS"); v == "true" {
-		return true
+		return systemAccess{shared: true}
 	}
-	var recordData = struct {
-		Users string
-	}{}
+	var row struct{ Users string }
 	err := app.DB().NewQuery("SELECT users FROM systems WHERE id={:id}").
-		Bind(dbx.Params{"id": sys.Id}).
-		One(&recordData)
-	if err != nil || recordData.Users == "" {
-		return false
+		Bind(dbx.Params{"id": sys.Id}).One(&row)
+	var access systemAccess
+	if err != nil || json.Unmarshal([]byte(row.Users), &access.users) != nil {
+		return systemAccess{}
 	}
-	return strings.Contains(recordData.Users, user.Id)
+	return access
 }
 
 // setDown marks a system as down in the database.
@@ -560,6 +587,7 @@ func (sys *System) setDown(originalError error) error {
 		slog.Error("System down", "system", record.GetString("name"), "err", originalError)
 	}
 	sys.detailsFetched.Store(false)
+	sys.historyBackfillNeeded.Store(true)
 	record.Set("status", down)
 	record.Set("status_info", FormatStatusInfo(originalError))
 	return sys.manager.hub.SaveNoValidate(record)
@@ -1038,6 +1066,7 @@ func getJitter() <-chan time.Time {
 //
 // This is run when processing incoming system data from agents, which may be on older versions.
 func migrateDeprecatedFields(cd *system.CombinedData, createDetails bool) {
+	cd.Stats.CompactRates()
 	// migration added 0.19.0
 	if cd.Stats.Bandwidth[0] == 0 && cd.Stats.Bandwidth[1] == 0 {
 		cd.Stats.Bandwidth[0] = uint64(cd.Stats.NetworkSent * 1024 * 1024)

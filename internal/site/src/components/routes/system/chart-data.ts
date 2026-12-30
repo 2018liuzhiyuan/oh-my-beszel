@@ -18,6 +18,29 @@ export const cache = new Map<
 	ChartTimeData | SystemStatsRecord[] | ContainerStatsRecord[] | ChartData["containerData"]
 >()
 
+const pending = new Map<string, Promise<(SystemStatsRecord | ContainerStatsRecord)[]>>()
+let owner = pb.authStore.record?.id
+pb.authStore.onChange(() => {
+	const next = pb.authStore.record?.id
+	if (owner === next) return
+	owner = next
+	cache.clear()
+	pending.clear()
+})
+
+export function statsKey(system: string, time: ChartTimes, collection: string) {
+	return `${owner}:${system}:${time}:${collection}`
+}
+
+export function rememberStats(key: string, rows: SystemStatsRecord[] | ChartData["containerData"]) {
+	cache.delete(key)
+	cache.set(key, rows)
+	if (cache.size > 64) {
+		const oldest = cache.keys().next().value
+		if (oldest !== undefined) cache.delete(oldest)
+	}
+}
+
 // create ticks and domain for charts
 export function getTimeData(chartTime: ChartTimes, lastCreated: number) {
 	const cached = cache.get("td") as ChartTimeData | undefined
@@ -44,9 +67,13 @@ export async function getStats<T extends SystemStatsRecord | ContainerStatsRecor
 	systemId: string,
 	chartTime: ChartTimes
 ): Promise<T[]> {
-	const cachedStats = cache.get(`${systemId}_${chartTime}_${collection}`) as T[] | undefined
+	const key = statsKey(systemId, chartTime, collection)
+	const inFlight = pending.get(key)
+	if (inFlight) return inFlight as Promise<T[]>
+	const cachedStats = cache.get(key) as T[] | undefined
 	const lastCached = cachedStats?.at(-1)?.created as number
-	return await pb.collection<T>(collection).getFullList({
+	const request = pb.collection<T>(collection).getFullList({
+		requestKey: key,
 		filter: pb.filter("system={:id} && created > {:created} && type={:type}", {
 			id: systemId,
 			created: getPbTimestamp(chartTime, lastCached ? new Date(lastCached + 1000) : undefined),
@@ -55,6 +82,12 @@ export async function getStats<T extends SystemStatsRecord | ContainerStatsRecor
 		fields: "created,stats",
 		sort: "created",
 	})
+	pending.set(key, request)
+	try {
+		return await request
+	} finally {
+		if (pending.get(key) === request) pending.delete(key)
+	}
 }
 
 export function makeContainerData(containers: ContainerStatsRecord[]): ChartData["containerData"] {

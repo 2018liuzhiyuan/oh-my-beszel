@@ -11,7 +11,7 @@ import { $userSettings } from "@/lib/stores"
 import { decimalString, formatBytes, toFixedFloat } from "@/lib/utils"
 import { ChartCard, SelectAvgMax } from "@/components/routes/system/chart-card"
 import type { SystemData } from "@/components/routes/system/use-system-data"
-import { diskDataFns, DiskUtilizationChart } from "./charts/disk-charts"
+import { diskDataFns, DiskUtilizationChart, IOPSChart } from "./charts/disk-charts"
 import { pinnedAxisDomain } from "@/components/ui/chart"
 
 export default memo(function DiskIOSheet({
@@ -71,9 +71,9 @@ export default memo(function DiskIOSheet({
 	let hasAwait = false
 	let hasWeightedIO = false
 	for (const record of chartData.systemStats ?? []) {
-		const dios = record.stats?.dios
+		const dios = extraFsName ? record.stats?.efs?.[extraFsName]?.dios : record.stats?.dios
 		if ((dios?.at(2) ?? 0) > 0) hasUtilization = true
-		if ((dios?.at(3) ?? 0) > 0) hasAwait = true
+		if ((dios?.at(3) ?? 0) > 0 || (dios?.at(4) ?? 0) > 0) hasAwait = true
 		if ((dios?.at(5) ?? 0) > 0) hasWeightedIO = true
 		if (hasUtilization && hasAwait && hasWeightedIO) {
 			break
@@ -88,19 +88,20 @@ export default memo(function DiskIOSheet({
 
 	return (
 		<Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-			<DialogTitle className="sr-only">{title}</DialogTitle>
 			<SheetTrigger asChild>
 				<Button
+					aria-label={`${title} · ${t`View more`}`}
 					title={t`View more`}
 					variant="outline"
 					size="icon"
-					className="shrink-0 max-sm:absolute max-sm:top-0 max-sm:end-0"
+					className="shrink-0"
 				>
 					<MoreHorizontalIcon />
 				</Button>
 			</SheetTrigger>
 			{hasOpened.current && (
 				<SheetContent aria-describedby={undefined} className="overflow-auto w-200 !max-w-full p-4 sm:p-6">
+					<DialogTitle className="sr-only">{title}</DialogTitle>
 					<ChartTimeSelect className="w-[calc(100%-2em)] bg-card" agentVersion={chartData.agentVersion} />
 
 					<ChartCard
@@ -149,6 +150,7 @@ export default memo(function DiskIOSheet({
 						/>
 					</ChartCard>
 
+					<IOPSChart systemData={systemData} extraFsName={extraFsName} />
 					{hasUtilization && <DiskUtilizationChart systemData={systemData} extraFsName={extraFsName} />}
 
 					<ChartCard

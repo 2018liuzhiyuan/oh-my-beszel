@@ -406,17 +406,21 @@ export default function DisksTable({ systemId }: { systemId?: string }) {
 		}
 	}, [systemId])
 
+	const refreshing = useRef(new Set<string>())
 	const handleRowRefresh = useCallback(async (disk: SmartDeviceRecord) => {
-		if (!disk.system) return
+		if (!disk.system || refreshing.current.has(disk.system)) return
+		refreshing.current.add(disk.system)
 		setRowActionState({ type: "refresh", id: disk.id })
 		try {
 			await pb.send("/api/beszel/smart/refresh", {
 				method: "POST",
 				query: { system: disk.system },
+				requestKey: `smart:${disk.system}`,
 			})
 		} catch (error) {
 			console.error("Failed to refresh SMART device:", error)
 		} finally {
+			refreshing.current.delete(disk.system)
 			setRowActionState((state) => (state?.id === disk.id ? null : state))
 		}
 	}, [])
@@ -470,7 +474,7 @@ export default function DisksTable({ systemId }: { systemId?: string }) {
 										event.stopPropagation()
 										handleRowRefresh(disk)
 									}}
-									disabled={isRowRefreshing || isRowDeleting}
+									disabled={refreshing.current.has(disk.system) || isRowDeleting}
 								>
 									<RefreshCwIcon className={cn("me-2.5 size-4", isRowRefreshing && "animate-spin")} />
 									<Trans>Refresh</Trans>

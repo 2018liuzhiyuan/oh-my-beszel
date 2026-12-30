@@ -114,10 +114,12 @@ export function ChartCard({
 			)}
 			ref={ref}
 		>
-			<CardHeader className="gap-1.5 relative p-0 mb-3 sm:mb-4">
-				<CardTitle>{title}</CardTitle>
-				<CardDescription>{description}</CardDescription>
-				{cornerEl && <div className="grid sm:justify-end sm:absolute sm:top-0 sm:end-0 my-1 sm:my-0">{cornerEl}</div>}
+			<CardHeader className="relative flex flex-row flex-wrap items-start justify-between gap-2 p-0 mb-3 sm:mb-4">
+				<div className="min-w-0 space-y-1.5">
+					<CardTitle>{title}</CardTitle>
+					<CardDescription>{description}</CardDescription>
+				</div>
+				{cornerEl && <div className="grid max-w-full">{cornerEl}</div>}
 			</CardHeader>
 			<div className={cn("ps-0 -me-1 -ms-3.5 relative group", legend ? "h-54 md:h-56" : "h-48 md:h-52")}>
 				{

@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import Slider from "@/components/ui/slider"
+import { isAdmin } from "@/lib/api"
 import { HourFormat, Unit } from "@/lib/enums"
 import { dynamicActivate } from "@/lib/i18n"
 import languages from "@/lib/languages"
@@ -27,7 +28,16 @@ export default function SettingsProfilePage({ userSettings }: { userSettings: Us
 		e.preventDefault()
 		setIsLoading(true)
 		const formData = new FormData(e.target as HTMLFormElement)
-		const data = Object.fromEntries(formData) as Partial<UserSettings>
+		const { retentionDays, ...raw } = Object.fromEntries(formData)
+		const data = raw as Partial<UserSettings>
+		if (isAdmin() && retentionDays !== undefined) {
+			const parsed = Number(retentionDays)
+			if (!Number.isInteger(parsed) || parsed < 1 || parsed > 365) {
+				setIsLoading(false)
+				return
+			}
+			if (parsed !== (userSettings.retentionDays ?? 7)) data.retentionDays = parsed
+		}
 		await saveSettings(data)
 		setIsLoading(false)
 	}
@@ -258,6 +268,7 @@ export default function SettingsProfilePage({ userSettings }: { userSettings: Us
 								type="number"
 								min={1}
 								max={100}
+								key={userSettings.colorWarn ?? 65}
 								className="min-w-24"
 								defaultValue={userSettings.colorWarn ?? 65}
 							/>
@@ -272,12 +283,47 @@ export default function SettingsProfilePage({ userSettings }: { userSettings: Us
 								type="number"
 								min={1}
 								max={100}
+								key={userSettings.colorCrit ?? 90}
 								className="min-w-24"
 								defaultValue={userSettings.colorCrit ?? 90}
 							/>
 						</div>
 					</div>
 				</div>
+				{isAdmin() && (
+					<>
+						<Separator />
+						<div className="grid gap-2">
+							<div className="mb-2">
+								<h3 className="mb-1 text-lg font-medium">
+									<Trans>Data retention</Trans>
+								</h3>
+								<p className="text-sm text-muted-foreground leading-relaxed">
+									<Trans>Automatically remove monitoring and alert history records older than this many days (default 7).</Trans>
+								</p>
+							</div>
+							<div className="grid grid-cols-2 lg:grid-cols-3 gap-4 items-end">
+								<div className="grid gap-2">
+									<Label htmlFor="retentionDays">
+										<Trans>Auto-cleanup after (days)</Trans>
+									</Label>
+									<Input
+										id="retentionDays"
+										name="retentionDays"
+										type="number"
+										min={1}
+										max={365}
+										step={1}
+										required
+										key={userSettings.retentionDays ?? 7}
+										className="min-w-24"
+										defaultValue={userSettings.retentionDays ?? 7}
+									/>
+								</div>
+							</div>
+						</div>
+					</>
+				)}
 				<Separator />
 				<Button type="submit" className="flex items-center gap-1.5 disabled:opacity-100" disabled={isLoading}>
 					{isLoading ? <LoaderCircleIcon className="h-4 w-4 animate-spin" /> : <SaveIcon className="h-4 w-4" />}

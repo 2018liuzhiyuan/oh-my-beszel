@@ -16,8 +16,32 @@ type smartFetchState struct {
 	Successful  bool
 }
 
-// FetchAndSaveSmartDevices fetches SMART data from the agent and saves it to the database
-func (sys *System) FetchAndSaveSmartDevices() error {
+func (sys *System) beginSmartFetch(manual bool) bool {
+	if !sys.smartFetching.CompareAndSwap(false, true) {
+		return false
+	}
+	if !manual && !sys.shouldFetchSmart() {
+		sys.smartFetching.Store(false)
+		return false
+	}
+	if manual && sys.manager != nil {
+		if state, ok := sys.manager.smartFetchMap.GetOk(sys.Id); ok && time.Since(time.UnixMilli(state.LastAttempt)) < 30*time.Second {
+			sys.smartFetching.Store(false)
+			return false
+		}
+	}
+	return true
+}
+
+func (sys *System) RefreshSmartDevices() (bool, error) {
+	if !sys.beginSmartFetch(true) {
+		return false, nil
+	}
+	return true, sys.fetchAndSaveSmartDevices()
+}
+
+func (sys *System) fetchAndSaveSmartDevices() error {
+	defer sys.smartFetching.Store(false)
 	response, err := sys.FetchSmartDataFromAgent()
 	if err != nil {
 		sys.recordSmartFetchResult(err, 0)
@@ -56,6 +80,8 @@ func (sys *System) shouldFetchSmart() bool {
 
 // smartFetchInterval returns the agent-provided SMART interval or the default when unset.
 func (sys *System) smartFetchInterval() time.Duration {
+	sys.stateMu.RLock()
+	defer sys.stateMu.RUnlock()
 	if sys.smartInterval > 0 {
 		return sys.smartInterval
 	}

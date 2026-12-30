@@ -483,6 +483,7 @@ StandardError=append:%h/oh-my-beszel/logs/agent.log
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
+UMask=0077
 
 [Install]
 WantedBy=default.target

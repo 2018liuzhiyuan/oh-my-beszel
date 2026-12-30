@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"sync"
@@ -22,12 +23,14 @@ import (
 const defaultDataCacheTimeMs uint16 = 60_000
 
 type Agent struct {
-	sync.Mutex                                                                      // Used to lock agent while collecting data
-	debug                     bool                                                  // true if LOG_LEVEL is set to debug
-	zfs                       bool                                                  // true if system has arcstats
-	memCalc                   string                                                // Memory calculation formula
-	fsNames                   []string                                              // List of filesystem device names being monitored
-	fsStats                   map[string]*system.FsStats                            // Keeps track of disk stats for each filesystem
+	sync.Mutex                                           // Used to lock agent while collecting data
+	debug                     bool                       // true if LOG_LEVEL is set to debug
+	zfs                       bool                       // true if system has arcstats
+	memCalc                   string                     // Memory calculation formula
+	fsNames                   []string                   // List of filesystem device names being monitored
+	fsStats                   map[string]*system.FsStats // Keeps track of disk stats for each filesystem
+	pressure                  ioPressureCache
+	sensors                   sensorSnapshot
 	diskPrev                  map[uint16]map[string]prevDisk                        // Previous disk I/O counters per cache interval
 	diskUsageCacheDuration    time.Duration                                         // How long to cache disk usage (to avoid waking sleeping disks)
 	lastDiskUsageUpdate       time.Time                                             // Last time disk usage was collected
@@ -49,6 +52,7 @@ type Agent struct {
 	keys                      []gossh.PublicKey // SSH public keys
 	smartManager              *SmartManager     // Manages SMART data
 	systemdManager            *systemdManager   // Manages systemd services
+	history                   *historyBuffer    // 24h local ring buffer for offline sync
 }
 
 // NewAgent creates a new agent with the given data directory for persisting data.
@@ -70,6 +74,11 @@ func NewAgent(dataDir ...string) (agent *Agent, err error) {
 		slog.Warn("Data directory not found")
 	} else {
 		slog.Info("Data directory", "path", agent.dataDir)
+		if hb, hbErr := newHistoryBuffer(agent.dataDir); hbErr != nil {
+			slog.Warn("History buffer disabled", "err", hbErr)
+		} else {
+			agent.history = hb
+		}
 	}
 
 	agent.memCalc, _ = utils.GetEnv("MEM_CALC")
@@ -156,6 +165,10 @@ func NewAgent(dataDir ...string) (agent *Agent, err error) {
 }
 
 func (a *Agent) gatherStats(options common.DataRequestOptions) *system.CombinedData {
+	return a.collectStats(options, options.CacheTimeMs == defaultDataCacheTimeMs)
+}
+
+func (a *Agent) collectStats(options common.DataRequestOptions, recordHistory bool) *system.CombinedData {
 	a.Lock()
 	defer a.Unlock()
 
@@ -166,7 +179,7 @@ func (a *Agent) gatherStats(options common.DataRequestOptions) *system.CombinedD
 		return data
 	}
 
-	*data = system.CombinedData{
+	data = &system.CombinedData{
 		Stats: a.getSystemStats(cacheTimeMs),
 		Info:  a.systemInfo,
 	}
@@ -203,7 +216,8 @@ func (a *Agent) gatherStats(options common.DataRequestOptions) *system.CombinedD
 			if stats.Name != "" {
 				key = stats.Name
 			}
-			data.Stats.ExtraFs[key] = stats
+			snapshot := *stats
+			data.Stats.ExtraFs[key] = &snapshot
 			// Add percentages to Info struct for dashboard
 			if stats.DiskTotal > 0 {
 				pct := utils.TwoDecimals((stats.DiskUsed / stats.DiskTotal) * 100)
@@ -214,8 +228,92 @@ func (a *Agent) gatherStats(options common.DataRequestOptions) *system.CombinedD
 	slog.Debug("Extra FS", "data", data.Stats.ExtraFs)
 
 	a.cache.Set(data, cacheTimeMs)
+	if recordHistory {
+		a.recordHistorySample(data.Stats)
+	}
 
 	return a.attachSystemDetails(data, cacheTimeMs, options.IncludeDetails)
+}
+
+func (a *Agent) recordHistorySample(stats system.Stats) {
+	if a.history == nil {
+		return
+	}
+	sample := common.HistorySample{
+		Ts:    time.Now().UTC().Unix(),
+		Stats: stats,
+	}
+	if err := a.history.Append(sample); err != nil {
+		slog.Debug("Failed to append history sample", "err", err)
+	}
+}
+
+func (a *Agent) readHistory(req common.HistoryRequest) common.HistoryResponse {
+	if a.history == nil {
+		return common.HistoryResponse{}
+	}
+	return a.history.ReadSince(req.SinceUnixSec, int(req.Limit))
+}
+
+func resolveHistoryInterval() time.Duration {
+	raw, exists := utils.GetEnv("HISTORY_INTERVAL")
+	if !exists || strings.TrimSpace(raw) == "" {
+		return defaultHistoryInterval
+	}
+	trimmed := strings.TrimSpace(strings.ToLower(raw))
+	if trimmed == "0" || trimmed == "false" || trimmed == "off" || trimmed == "disabled" {
+		return 0
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil || d < 0 {
+		slog.Warn("Invalid HISTORY_INTERVAL, using default", "value", raw, "default", defaultHistoryInterval)
+		return defaultHistoryInterval
+	}
+	if d > 0 && d < time.Second {
+		return time.Second // timestamps have second precision
+	}
+	return d
+}
+
+// startHistoryLoop samples system stats while the hub is offline so recent
+// 24h history can be backfilled on reconnect. When the hub is polling online,
+// gatherStats updates lastRecorded and this loop skips redundant sampling.
+func (a *Agent) startHistoryLoop(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	if a.history == nil {
+		close(done)
+		return done
+	}
+	interval := resolveHistoryInterval()
+	if interval <= 0 {
+		slog.Info("History buffer background sampling disabled")
+		close(done)
+		return done
+	}
+	minGapSec := max(int64(1), int64(interval.Seconds())-5)
+	cacheMs := uint16(min(interval.Milliseconds(), int64(defaultDataCacheTimeMs)))
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				nowSec := time.Now().UTC().Unix()
+				lastSec := a.history.LastRecordedUnix()
+				if ctx.Err() != nil {
+					return
+				}
+				if lastSec > 0 && lastSec <= nowSec && nowSec-lastSec < minGapSec {
+					continue
+				}
+				a.collectStats(common.DataRequestOptions{CacheTimeMs: cacheMs}, true)
+			}
+		}
+	}()
+	return done
 }
 
 // Start initializes and starts the agent with optional WebSocket connection

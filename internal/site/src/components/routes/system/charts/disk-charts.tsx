@@ -1,3 +1,4 @@
+import { useState } from "react"
 import { t } from "@lingui/core/macro"
 import AreaChartDefault from "@/components/charts/area-chart"
 import { decimalString, formatBytes, toFixedFloat } from "@/lib/utils"
@@ -98,6 +99,8 @@ export function RootDiskCharts({ systemData }: { systemData: SystemData }) {
 		<>
 			<DiskUsageChart systemData={systemData} />
 			<DiskIOChart systemData={systemData} />
+			<IOPSChart systemData={systemData} />
+			<PressureChart systemData={systemData} />
 		</>
 	)
 }
@@ -155,7 +158,10 @@ export function DiskIOChart({ systemData, extraFsName }: { systemData: SystemDat
 	const title = extraFsName ? `${extraFsName} I/O` : t`Disk I/O`
 	const description = extraFsName ? t`Throughput of ${extraFsName}` : t`Throughput of root filesystem`
 
-	const hasMoreIOMetrics = chartData.systemStats?.some((record) => record.stats?.dios?.at(0))
+	const hasMoreIOMetrics = chartData.systemStats.some(({ stats }) => {
+		const fs = extraFsName ? stats?.efs?.[extraFsName] : stats
+		return fs?.dios || fs?.iops || (!extraFsName && stats?.psi)
+	})
 
 	let CornerEl = maxValSelect
 	if (hasMoreIOMetrics) {
@@ -203,6 +209,89 @@ export function DiskIOChart({ systemData, extraFsName }: { systemData: SystemDat
 					const { value: convertedValue, unit } = formatBytes(value, true, userSettings.unitDisk, false)
 					return `${decimalString(convertedValue, convertedValue >= 100 ? 1 : 2)} ${unit}`
 				}}
+			/>
+		</ChartCard>
+	)
+}
+
+export function IOPSChart({ systemData, extraFsName }: { systemData: SystemData; extraFsName?: string }) {
+	const { chartData, grid, dataEmpty, showMax, isLongerChart, maxValues } = systemData
+	const values = ({ stats }: SystemStatsRecord) => {
+		const fs = extraFsName ? stats?.efs?.[extraFsName] : stats
+		return showMax ? (fs?.iopsm ?? fs?.iops) : fs?.iops
+	}
+	if (!chartData.systemStats?.some(values)) return null
+
+	return (
+		<ChartCard
+			legend
+			title="IOPS"
+			description={t`Read and write operations per second`}
+			grid={grid}
+			empty={dataEmpty}
+			className="min-h-auto"
+			cornerEl={isLongerChart ? <SelectAvgMax max={maxValues} /> : null}
+		>
+			<AreaChartDefault
+				legend
+				chartData={chartData}
+				maxToggled={showMax}
+				tickFormatter={(v) => decimalString(v, 1)}
+				contentFormatter={({ value }) => `${decimalString(value, 2)} IOPS`}
+				dataPoints={[
+					{ label: t`Read`, dataKey: (row) => values(row)?.[0], color: 1, opacity: 0.3 },
+					{ label: t`Write`, dataKey: (row) => values(row)?.[1], color: 3, opacity: 0.3 },
+				]}
+			/>
+		</ChartCard>
+	)
+}
+
+function PressureChart({ systemData }: { systemData: SystemData }) {
+	const { chartData, grid, dataEmpty, showMax, isLongerChart, maxValues } = systemData
+	const [windowIndex, setWindowIndex] = useState(0)
+	const values = ({ stats }: SystemStatsRecord) => (showMax ? (stats?.psim ?? stats?.psi) : stats?.psi)
+	if (!chartData.systemStats?.some(values)) return null
+
+	return (
+		<ChartCard
+			legend
+			title={t`Host I/O pressure (PSI)`}
+			description={t`Time stalled on I/O across all disks`}
+			empty={dataEmpty}
+			grid={grid}
+			className="min-w-0"
+			cornerEl={
+				<div className="flex items-center gap-2">
+					<div className="inline-flex rounded-md border p-0.5 text-xs tabular-nums">
+						{[10, 60, 300].map((seconds, index) => (
+							<button
+								type="button"
+								key={seconds}
+								aria-pressed={windowIndex === index}
+								className="rounded-sm px-2 py-1.5 text-muted-foreground hover:text-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+								onClick={() => setWindowIndex(index)}
+							>
+								{seconds}s
+							</button>
+						))}
+					</div>
+					{isLongerChart && <SelectAvgMax max={maxValues} />}
+				</div>
+			}
+		>
+			<AreaChartDefault
+				legend
+				key={windowIndex}
+				chartData={chartData}
+				maxToggled={showMax}
+				domain={pinnedAxisDomain()}
+				tickFormatter={(v) => `${toFixedFloat(v, 2)}%`}
+				contentFormatter={({ value }) => `${decimalString(value, 2)}%`}
+				dataPoints={[
+					{ label: t`Some tasks stalled`, dataKey: (row) => values(row)?.[windowIndex], color: 4, opacity: 0.25 },
+					{ label: t`All active tasks stalled`, dataKey: (row) => values(row)?.[windowIndex + 3], color: 3, opacity: 0.4 },
+				]}
 			/>
 		</ChartCard>
 	)

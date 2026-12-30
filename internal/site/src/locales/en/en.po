@@ -2303,3 +2303,18 @@ msgstr "Yes"
 #: src/components/routes/settings/layout.tsx
 msgid "Your user settings have been updated."
 msgstr "Your user settings have been updated."
+
+msgid "Read and write operations per second"
+msgstr "Read and write operations per second"
+
+msgid "Host I/O pressure (PSI)"
+msgstr "Host I/O pressure (PSI)"
+
+msgid "Time stalled on I/O across all disks"
+msgstr "Time stalled on I/O across all disks"
+
+msgid "Some tasks stalled"
+msgstr "Some tasks stalled"
+
+msgid "All active tasks stalled"
+msgstr "All active tasks stalled"

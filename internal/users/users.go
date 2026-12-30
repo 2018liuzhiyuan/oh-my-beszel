@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/henrygd/beszel/internal/migrations"
+	"github.com/henrygd/beszel/internal/records"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -32,26 +33,34 @@ func (um *UserManager) InitializeUserRole(e *core.RecordEvent) error {
 // Initialize user settings with defaults if not set
 func (um *UserManager) InitializeUserSettings(e *core.RecordEvent) error {
 	record := e.Record
-	// intialize settings with defaults (zero values can be ignored)
-	settings := struct {
-		ChartTime string   `json:"chartTime"`
-		Emails    []string `json:"emails"`
-	}{
-		ChartTime: "1h",
-	}
-	record.UnmarshalJSONField("settings", &settings)
-	// get user email from auth record
+	// get user email and role from auth record
 	var user struct {
 		Email string `db:"email"`
+		Role  string `db:"role"`
 	}
-	err := e.App.DB().NewQuery("SELECT email FROM users WHERE id = {:id}").Bind(dbx.Params{
+	err := e.App.DB().NewQuery("SELECT email, role FROM users WHERE id = {:id}").Bind(dbx.Params{
 		"id": record.GetString("user"),
 	}).One(&user)
 	if err != nil {
 		log.Println("failed to get user email", "err", err)
 		return err
 	}
-	settings.Emails = []string{user.Email}
+	var settings map[string]any
+	if err := record.UnmarshalJSONField("settings", &settings); err != nil || settings == nil {
+		settings = make(map[string]any)
+	}
+	if _, ok := settings["chartTime"]; !ok {
+		settings["chartTime"] = "1h"
+	}
+	if user.Role == "admin" {
+		days, ok := settings["retentionDays"].(float64)
+		if !ok || days < records.MinRetentionDays || days > records.MaxRetentionDays || days != float64(int(days)) {
+			settings["retentionDays"] = records.DefaultRetentionDays
+		}
+	} else {
+		delete(settings, "retentionDays")
+	}
+	settings["emails"] = []string{user.Email}
 	record.Set("settings", settings)
 	return e.Next()
 }

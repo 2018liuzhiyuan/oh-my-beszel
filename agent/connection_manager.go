@@ -116,6 +116,7 @@ func (c *ConnectionManager) Start(serverOptions ServerOptions) error {
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
+	historyDone := c.agent.startHistoryLoop(sigCtx)
 	c.startWsTicker()
 	c.connect()
 
@@ -133,6 +134,7 @@ func (c *ConnectionManager) Start(serverOptions ServerOptions) error {
 			_ = health.Update()
 		case <-sigCtx.Done():
 			slog.Info("Shutting down", "cause", context.Cause(sigCtx))
+			<-historyDone
 			return c.stop()
 		}
 	}

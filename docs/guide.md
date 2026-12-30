@@ -380,9 +380,17 @@ Keep real passwords, tokens, SSH private keys, databases, and logs outside Git. 
 | GPU data is missing | Verify `nvidia-smi`, driver permissions, binary choice, and NVML availability for the glibc build. |
 | Accounts/history seem lost after restart | Check that the same Hub data directory and running account are in use. |
 
+## Sampling and disk metrics
+
+The Agent samples GPUs every 15 seconds by default. Set `GPU_INTERVAL=30s` or `BESZEL_AGENT_GPU_INTERVAL=30s` and restart the Agent to change this. Positive durations round up to whole seconds within 5–60 seconds. Invalid or nonpositive values use the default. `SKIP_GPU=true` disables the collector. Temperature and fan readings are reused for 10 seconds. Manual SMART requests share one in-flight operation per system and return `throttled` during the 30 seconds after an attempt.
+
+The system page shows read and write IOPS alongside throughput. Open disk details for latency, queue depth and utilization where available. Linux I/O pressure (PSI) measures stalls across the host. Choose 10, 60 or 300 seconds to compare time when at least one task waited with time when all active tasks waited. Missing observations leave gaps. The Agent reads `/proc/pressure/io` at most every 10 seconds and retries after one minute if unavailable. Keep `SHARE_ALL_SYSTEMS` disabled when users should only see their assigned systems.
+
 <a id="development"></a>
 
 ## Development and verification
+
+Build `internal/site/dist` before running `python scripts/test_monitoring.py` from the repository root. Install `cbor2` and `playwright` in a test environment, then run `python -m playwright install chromium` or set `MONITOR_CHROMIUM` to a local Chromium executable. The suite builds a temporary Hub and Agent, uses a simulated NVIDIA command and historical samples, and runs browser tests on loopback. Set `MONITOR_SCREENSHOTS` to an output folder to save layout previews.
 
 From the repository root, Go checks are `go vet -tags=testing ./...` and `go test -tags=testing ./...` (the `testing` build tag enables test-only helpers). Inside `internal/site`, frontend checks are `bun test`, `bun x tsc --build`, and `bun x biome lint src vite.config.ts`.
 

@@ -2268,6 +2268,18 @@ msgstr "警告 (%)"
 msgid "Warning thresholds"
 msgstr "警告阈值"
 
+#: src/components/routes/settings/general.tsx
+msgid "Data retention"
+msgstr "数据保留"
+
+#: src/components/routes/settings/general.tsx
+msgid "Automatically remove monitoring and alert history records older than this many days (default 7)."
+msgstr "自动清理超过指定天数的监控与警报历史记录（默认 7 天）。"
+
+#: src/components/routes/settings/general.tsx
+msgid "Auto-cleanup after (days)"
+msgstr "自动清理时间（天）"
+
 #: src/components/routes/settings/notifications.tsx
 msgid "Webhook / Push notifications"
 msgstr "Webhook / 推送通知"
@@ -2316,3 +2328,18 @@ msgstr "是"
 #: src/components/routes/settings/layout.tsx
 msgid "Your user settings have been updated."
 msgstr "您的用户设置已更新。"
+
+msgid "Read and write operations per second"
+msgstr "每秒读写操作数"
+
+msgid "Host I/O pressure (PSI)"
+msgstr "主机 I/O 压力 (PSI)"
+
+msgid "Time stalled on I/O across all disks"
+msgstr "整台主机等待磁盘 I/O 的时间占比"
+
+msgid "Some tasks stalled"
+msgstr "至少一个任务等待"
+
+msgid "All active tasks stalled"
+msgstr "所有活跃任务等待"

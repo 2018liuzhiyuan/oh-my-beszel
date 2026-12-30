@@ -48,7 +48,7 @@ func (gm *GPUManager) startIntelSysfsCollector() bool {
 
 // collectIntelSysfsStats collects Intel GPU metrics directly from DRM sysfs / hwmon.
 func (gm *GPUManager) collectIntelSysfsStats() error {
-	sysfsPollInterval := 3000 * time.Millisecond
+	sysfsPollInterval := gm.interval()
 	cards, err := discoverIntelSysfsCards()
 	if err != nil {
 		return err

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/henrygd/beszel/agent/battery"
 	"github.com/henrygd/beszel/agent/utils"
@@ -207,16 +209,14 @@ func (a *Agent) getSystemStats(cacheTimeMs uint16) system.Stats {
 
 	// disk i/o (cache-aware per interval)
 	a.updateDiskIo(cacheTimeMs, &systemStats)
+	if runtime.GOOS == "linux" {
+		systemStats.IOPressure = a.pressure.read(time.Now())
+	}
 
 	// network stats (per cache interval)
 	a.updateNetworkStats(cacheTimeMs, &systemStats)
 
-	// temperatures
-	// TODO: maybe refactor to methods on systemStats
-	a.updateTemperatures(&systemStats)
-
-	// fan speeds (Linux-only; sysfs hwmon)
-	a.updateFans(&systemStats)
+	a.updateSensors(&systemStats, time.Now())
 
 	// GPU data
 	if a.gpuManager != nil {
@@ -317,4 +317,30 @@ func getOsPrettyName() (string, error) {
 	}
 
 	return "", errors.New("pretty name not found")
+}
+
+type sensorSnapshot struct {
+	next          time.Time
+	temps         map[string]float64
+	fans          map[string]uint16
+	dashboardTemp float64
+}
+
+func (a *Agent) updateSensors(stats *system.Stats, now time.Time) {
+	if !now.Before(a.sensors.next) {
+		var fresh system.Stats
+		a.systemInfo.DashboardTemp = 0
+		a.updateTemperatures(&fresh)
+		a.updateFans(&fresh)
+		a.sensors = sensorSnapshot{
+			next:          now.Add(10 * time.Second),
+			temps:         fresh.Temperatures,
+			fans:          fresh.Fans,
+			dashboardTemp: a.systemInfo.DashboardTemp,
+		}
+	}
+	// GPU readings are merged into this sample after the sensor cache lookup.
+	stats.Temperatures = maps.Clone(a.sensors.temps)
+	stats.Fans = maps.Clone(a.sensors.fans)
+	a.systemInfo.DashboardTemp = a.sensors.dashboardTemp
 }

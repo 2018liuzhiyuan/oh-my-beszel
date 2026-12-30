@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	_ "github.com/henrygd/beszel/internal/migrations"
 	"github.com/pocketbase/pocketbase/core"
@@ -60,4 +61,32 @@ func TestResolveSSHClientLocatesBinary(t *testing.T) {
 	require.NoError(t, err)
 	base := filepath.Base(path)
 	assert.True(t, base == "ssh" || strings.EqualFold(base, "ssh.exe"), "unexpected ssh binary %q", path)
+}
+
+func TestShutdownWaitsForDetachedHistoryWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sm := NewSystemManager(stubHub{})
+		sys := sm.NewSystem("offline")
+		sys.Host = "127.0.0.1"
+		release := make(chan struct{})
+		sys.historyWG.Go(func() { <-release })
+		require.NoError(t, sm.AddSystem(sys))
+		require.NoError(t, sm.RemoveSystem(sys.Id))
+		require.Zero(t, sm.GetSystemCount())
+
+		done := make(chan struct{})
+		go func() {
+			sm.ShutdownForTesting()
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Error("shutdown returned while history could still access the database")
+		default:
+		}
+		close(release)
+		<-done
+		require.Error(t, sm.AddSystem(sys))
+	})
 }

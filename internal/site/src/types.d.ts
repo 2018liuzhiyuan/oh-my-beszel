@@ -141,6 +141,11 @@ export interface SystemStats {
 	dios?: [number, number, number, number, number, number]
 	/** max disk io stats */
 	diosm?: [number, number, number, number, number, number]
+	iops?: [number, number]
+	iopsm?: [number, number]
+	/** Host I/O PSI, some then full over 10, 60 and 300 seconds */
+	psi?: [number, number, number, number, number, number]
+	psim?: [number, number, number, number, number, number]
 	/** network sent (mb) */
 	ns: number
 	/** network received (mb) */
@@ -187,6 +192,8 @@ export interface GPUData {
 }
 
 export interface ExtraFsStats {
+	iops?: [number, number]
+	iopsm?: [number, number]
 	/** disk size (gb) */
 	d: number
 	/** disk used (gb) */
@@ -311,6 +318,7 @@ export interface UserSettings {
 	unitDisk?: Unit
 	colorWarn?: number
 	colorCrit?: number
+	retentionDays?: number
 	hourFormat?: HourFormat
 	layoutWidth?: number
 	sshConfigPath?: string

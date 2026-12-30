@@ -12,8 +12,7 @@ import (
 )
 
 const (
-	intelGpuStatsCmd      string = "intel_gpu_top"
-	intelGpuStatsInterval string = "3300" // in milliseconds
+	intelGpuStatsCmd string = "intel_gpu_top"
 )
 
 type intelGpuStats struct {
@@ -52,7 +51,7 @@ func (gm *GPUManager) updateIntelFromStats(sample *intelGpuStats) bool {
 // collectIntelStats executes intel_gpu_top in text mode (-l) and parses the output
 func (gm *GPUManager) collectIntelStats() (err error) {
 	// Build command arguments, optionally selecting a device via -d
-	args := []string{"-s", intelGpuStatsInterval, "-l"}
+	args := []string{"-s", gm.intervalMS(), "-l"}
 	if dev, ok := utils.GetEnv("INTEL_GPU_DEVICE"); ok && dev != "" {
 		args = append(args, "-d", dev)
 	}

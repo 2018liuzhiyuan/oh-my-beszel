@@ -1,6 +1,7 @@
 package records
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -8,12 +9,68 @@ import (
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
 )
+
+const (
+	// DefaultRetentionDays is the default automatic cleanup window in days.
+	DefaultRetentionDays = 7
+	// MinRetentionDays is the minimum allowed cleanup window in days.
+	MinRetentionDays = 1
+	// MaxRetentionDays is the maximum allowed cleanup window in days.
+	MaxRetentionDays = 365
+)
+
+// ResolveRetentionDays reads admin user_settings and returns the effective global
+// retention window in days. Non-admin settings are ignored so user defaults can
+// never pin or override an administrator's cleanup window. Falls back to
+// DefaultRetentionDays (7) when unset.
+func ResolveRetentionDays(app core.App) int {
+	days, _ := resolveRetentionDays(app)
+	return days
+}
+
+func resolveRetentionDays(app core.App) (int, error) {
+	var rows []struct {
+		Settings string `db:"settings"`
+	}
+	err := app.DB().NewQuery(
+		"SELECT COALESCE(us.settings,'') AS settings FROM user_settings us JOIN users u ON u.id = us.user WHERE u.role = 'admin'",
+	).All(&rows)
+	if err != nil {
+		return DefaultRetentionDays, err
+	}
+	maxDays := 0
+	for _, row := range rows {
+		if row.Settings == "" {
+			continue
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(row.Settings), &parsed); err != nil {
+			continue
+		}
+		value, ok := parsed["retentionDays"].(float64)
+		if !ok || value != float64(int(value)) {
+			continue
+		}
+		days := int(value)
+		if days < MinRetentionDays || days > MaxRetentionDays {
+			continue
+		}
+		if days > maxDays {
+			maxDays = days
+		}
+	}
+	if maxDays == 0 {
+		return DefaultRetentionDays, nil
+	}
+	return maxDays, nil
+}
 
 // Delete old records
 func (rm *RecordManager) DeleteOldRecords() {
 	// Pocketbase cron does not handle errors, log them here.
-	rm.app.RunInTransaction(func(txApp core.App) error {
+	err := rm.app.RunInTransaction(func(txApp core.App) error {
 		err := deleteOldSystemStats(txApp)
 		if err != nil {
 			slog.Error("Error deleting old system stats", "err", err)
@@ -36,20 +93,32 @@ func (rm *RecordManager) DeleteOldRecords() {
 		}
 		return nil
 	})
+	if err != nil {
+		slog.Error("Failed to commit record cleanup", "err", err)
+	}
 }
 
-// Delete old alerts history records
+// Delete old alerts history records exceeding retentionDays or count thresholds.
 func deleteOldAlertsHistory(app core.App, countToKeep, countBeforeDeletion int) error {
 	db := app.DB()
+	days, err := resolveRetentionDays(app)
+	if err != nil {
+		return err
+	}
+	maxAge := time.Duration(days) * 24 * time.Hour
+	cutoff := time.Now().UTC().Add(-maxAge)
+	if _, err := db.NewQuery("DELETE FROM alerts_history WHERE created < {:cutoff}").Bind(dbx.Params{"cutoff": cutoff.Format(types.DefaultDateLayout)}).Execute(); err != nil {
+		return err
+	}
 	var users []struct {
 		Id string `db:"user"`
 	}
-	err := db.NewQuery("SELECT user, COUNT(*) as count FROM alerts_history GROUP BY user HAVING count > {:countBeforeDeletion}").Bind(dbx.Params{"countBeforeDeletion": countBeforeDeletion}).All(&users)
+	err = db.NewQuery("SELECT user, COUNT(*) as count FROM alerts_history GROUP BY user HAVING count > {:countBeforeDeletion}").Bind(dbx.Params{"countBeforeDeletion": countBeforeDeletion}).All(&users)
 	if err != nil {
 		return err
 	}
 	for _, user := range users {
-		_, err = db.NewQuery("DELETE FROM alerts_history WHERE user = {:user} AND id NOT IN (SELECT id FROM alerts_history WHERE user = {:user} ORDER BY created DESC LIMIT {:countToKeep})").Bind(dbx.Params{"user": user.Id, "countToKeep": countToKeep}).Execute()
+		_, err = db.NewQuery("DELETE FROM alerts_history WHERE user = {:user} AND id NOT IN (SELECT id FROM alerts_history WHERE user = {:user} ORDER BY created DESC, id DESC LIMIT {:countToKeep})").Bind(dbx.Params{"user": user.Id, "countToKeep": countToKeep}).Execute()
 		if err != nil {
 			return err
 		}
@@ -57,10 +126,17 @@ func deleteOldAlertsHistory(app core.App, countToKeep, countBeforeDeletion int) 
 	return nil
 }
 
-// Deletes system_stats records older than what is displayed in the UI
+// Deletes system_stats records older than what is displayed in the UI or older
+// than the configured retentionDays (default 7 days).
 func deleteOldSystemStats(app core.App) error {
 	// Collections to process
 	collections := [2]string{"system_stats", "container_stats"}
+
+	days, err := resolveRetentionDays(app)
+	if err != nil {
+		return err
+	}
+	maxAge := time.Duration(days) * 24 * time.Hour
 
 	// Record types and their retention periods
 	type RecordDeletionData struct {
@@ -68,11 +144,11 @@ func deleteOldSystemStats(app core.App) error {
 		retention  time.Duration
 	}
 	recordData := []RecordDeletionData{
-		{recordType: "1m", retention: time.Hour},             // 1 hour
-		{recordType: "10m", retention: 12 * time.Hour},       // 12 hours
-		{recordType: "20m", retention: 24 * time.Hour},       // 1 day
-		{recordType: "120m", retention: 7 * 24 * time.Hour},  // 7 days
-		{recordType: "480m", retention: 30 * 24 * time.Hour}, // 30 days
+		{recordType: "1m", retention: min(time.Hour, maxAge)},        // up to 1 hour
+		{recordType: "10m", retention: min(12*time.Hour, maxAge)},    // up to 12 hours
+		{recordType: "20m", retention: min(24*time.Hour, maxAge)},    // up to 1 day
+		{recordType: "120m", retention: min(7*24*time.Hour, maxAge)}, // up to 7 days
+		{recordType: "480m", retention: maxAge},                      // retentionDays (default 7 days)
 	}
 
 	now := time.Now().UTC()
@@ -86,7 +162,7 @@ func deleteOldSystemStats(app core.App) error {
 			// Create parameterized condition for this record type
 			dateParam := fmt.Sprintf("date%d", i)
 			conditionParts = append(conditionParts, fmt.Sprintf("(type = '%s' AND created < {:%s})", rd.recordType, dateParam))
-			params[dateParam] = now.Add(-rd.retention)
+			params[dateParam] = now.Add(-rd.retention).Format(types.DefaultDateLayout)
 		}
 		// Combine conditions with OR
 		conditionStr := strings.Join(conditionParts, " OR ")

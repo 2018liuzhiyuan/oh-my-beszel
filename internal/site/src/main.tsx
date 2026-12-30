@@ -40,7 +40,12 @@ const App = memo(() => {
 
 	useEffect(() => {
 		// change auth store on auth change
+		const initialUser = pb.authStore.record?.id
 		const unsubscribeAuth = pb.authStore.onChange(() => {
+			if (initialUser && pb.authStore.record?.id && initialUser !== pb.authStore.record.id) {
+				window.location.reload()
+				return
+			}
 			$authenticated.set(pb.authStore.isValid)
 		})
 		// get general info for authenticated users, such as public key and version

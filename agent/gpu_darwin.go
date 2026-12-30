@@ -20,10 +20,6 @@ import (
 const (
 	// powermetricsSampleIntervalMs is the sampling interval passed to powermetrics (-i).
 	powermetricsSampleIntervalMs = 500
-	// powermetricsPollInterval is how often we run powermetrics to collect a new sample.
-	powermetricsPollInterval = 2 * time.Second
-	// macmonIntervalMs is the sampling interval passed to macmon pipe (-i), in milliseconds.
-	macmonIntervalMs = 2500
 )
 
 const appleGPUID = "0"
@@ -50,7 +46,7 @@ func (gm *GPUManager) startPowermetricsCollector() {
 				continue
 			}
 			failures = 0
-			time.Sleep(powermetricsPollInterval)
+			time.Sleep(gm.interval())
 		}
 	}()
 }
@@ -176,7 +172,7 @@ func (gm *GPUManager) collectMacmonPipe() (err error) {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(macmonPath, "pipe", "-i", strconv.Itoa(macmonIntervalMs))
+	cmd := exec.Command(macmonPath, "pipe", "-i", gm.intervalMS())
 	// Avoid blocking if macmon writes to stderr.
 	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()

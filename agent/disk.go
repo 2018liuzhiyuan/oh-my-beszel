@@ -589,6 +589,20 @@ func (a *Agent) updateDiskUsage(systemStats *system.Stats) {
 	}
 }
 
+func diskCountersReset(d disk.IOCountersStat, prev prevDisk) bool {
+	return d.ReadCount < prev.readCount || d.WriteCount < prev.writeCount ||
+		d.ReadBytes < prev.readBytes || d.WriteBytes < prev.writeBytes ||
+		d.ReadTime < prev.readTime || d.WriteTime < prev.writeTime ||
+		d.IoTime < prev.ioTime || d.WeightedIO < prev.weightedIO
+}
+
+func diskIOPS(d disk.IOCountersStat, prev prevDisk, elapsed time.Duration) *[2]float64 {
+	return &[2]float64{
+		utils.TwoDecimals(float64(d.ReadCount-prev.readCount) / elapsed.Seconds()),
+		utils.TwoDecimals(float64(d.WriteCount-prev.writeCount) / elapsed.Seconds()),
+	}
+}
+
 // Updates disk I/O statistics for all monitored filesystems
 func (a *Agent) updateDiskIo(cacheTimeMs uint16, systemStats *system.Stats) {
 	// disk i/o (cache-aware per interval)
@@ -625,16 +639,21 @@ func (a *Agent) updateDiskIo(cacheTimeMs uint16, systemStats *system.Stats) {
 				}
 			}
 
-			msElapsed := uint64(now.Sub(prev.at).Milliseconds())
+			elapsed := now.Sub(prev.at)
 
 			// Update per-interval snapshot
 			a.diskPrev[cacheTimeMs][name] = prevDiskFromCounter(d, now)
 
 			// Avoid division by zero or clock issues
-			if msElapsed < 100 {
+			stats.IOPS = nil
+			if elapsed < 100*time.Millisecond || diskCountersReset(d, prev) {
+				stats.DiskIoStats = [6]float64{}
+				stats.DiskReadPs, stats.DiskWritePs = 0, 0
+				stats.DiskReadBytes, stats.DiskWriteBytes = 0, 0
 				continue
 			}
 
+			msElapsed := uint64(elapsed.Milliseconds())
 			diskIORead := (d.ReadBytes - prev.readBytes) * 1000 / msElapsed
 			diskIOWrite := (d.WriteBytes - prev.writeBytes) * 1000 / msElapsed
 			readMbPerSecond := utils.BytesToMegabytes(float64(diskIORead))
@@ -677,6 +696,9 @@ func (a *Agent) updateDiskIo(cacheTimeMs uint16, systemStats *system.Stats) {
 			}
 
 			// Update global fsStats baseline for cross-interval correctness
+			if hasPrev {
+				stats.IOPS = diskIOPS(d, prev, elapsed)
+			}
 			stats.Time = now
 			stats.TotalRead = d.ReadBytes
 			stats.TotalWrite = d.WriteBytes
@@ -692,6 +714,7 @@ func (a *Agent) updateDiskIo(cacheTimeMs uint16, systemStats *system.Stats) {
 			stats.DiskIoStats[5] = diskWeightedIO
 
 			if stats.Root {
+				systemStats.IOPS = stats.IOPS
 				systemStats.DiskReadPs = stats.DiskReadPs
 				systemStats.DiskWritePs = stats.DiskWritePs
 				systemStats.DiskIO[0] = diskIORead

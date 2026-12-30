@@ -53,6 +53,7 @@ func NewHandlerRegistry() *HandlerRegistry {
 	registry.Register(common.GetContainerInfo, &GetContainerInfoHandler{})
 	registry.Register(common.GetSmartData, &GetSmartDataHandler{})
 	registry.Register(common.GetSystemdInfo, &GetSystemdInfoHandler{})
+	registry.Register(common.GetHistory, &GetHistoryHandler{})
 
 	return registry
 }
@@ -206,4 +207,22 @@ func (h *GetSystemdInfoHandler) Handle(hctx *HandlerContext) error {
 	}
 
 	return hctx.SendResponse(details, hctx.RequestID)
+}
+
+////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////
+
+// GetHistoryHandler returns buffered historical stats samples newer than the
+// requested Unix timestamp.
+type GetHistoryHandler struct{}
+
+func (h *GetHistoryHandler) Handle(hctx *HandlerContext) error {
+	var req common.HistoryRequest
+	if len(hctx.Request.Data) > 0 {
+		if err := cbor.Unmarshal(hctx.Request.Data, &req); err != nil {
+			return err
+		}
+	}
+	resp := hctx.Agent.readHistory(req)
+	return hctx.SendResponse(resp, hctx.RequestID)
 }

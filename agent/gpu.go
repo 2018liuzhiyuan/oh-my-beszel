@@ -41,7 +41,8 @@ const (
 // GPUManager manages data collection for GPUs (either Nvidia or AMD)
 type GPUManager struct {
 	sync.Mutex
-	GpuDataMap map[string]*system.GPUData
+	GpuDataMap   map[string]*system.GPUData
+	pollInterval time.Duration
 	// lastAvgData stores the last calculated averages for each GPU
 	// Used when a collection happens before new data arrives (Count == 0)
 	lastAvgData map[string]system.GPUData
@@ -50,6 +51,31 @@ type GPUManager struct {
 	lastSnapshots map[uint16]map[string]*gpuSnapshot
 	// Per-card energy snapshots for Intel sysfs power calculation.
 	intelSysfsEnergySnapshots map[string]intelSysfsEnergySnapshot
+}
+
+const defaultGPUInterval = 15 * time.Second
+
+// All collectors share one cadence, independent of the number of viewers.
+func gpuInterval() time.Duration {
+	raw, _ := utils.GetEnv("GPU_INTERVAL")
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || d <= 0 {
+		return defaultGPUInterval
+	}
+	// nvidia-smi takes whole seconds. Round up for consistent sampling.
+	d = min(max(d, 5*time.Second), time.Minute)
+	return (d + time.Second - 1) / time.Second * time.Second
+}
+
+func (gm *GPUManager) interval() time.Duration {
+	if gm.pollInterval == 0 {
+		return defaultGPUInterval
+	}
+	return gm.pollInterval
+}
+
+func (gm *GPUManager) intervalMS() string {
+	return strconv.FormatInt(gm.interval().Milliseconds(), 10)
 }
 
 // gpuSnapshot stores the last observed incremental values for delta tracking
@@ -150,9 +176,9 @@ func (c *gpuCollector) start() {
 				break
 			}
 			slog.Warn(c.name+" failed, restarting", "err", err)
-			time.Sleep(retryWaitTime)
-			continue
 		}
+		// A streaming tool can also exit successfully without staying in loop mode.
+		time.Sleep(retryWaitTime)
 	}
 }
 
@@ -564,7 +590,7 @@ func (gm *GPUManager) collectorDefinitions(caps gpuCapabilities) map[collectorSo
 			group:     collectorGroupNvidia,
 			available: caps.hasNvidiaSmi,
 			start: func(_ func()) bool {
-				gm.startNvidiaSmiCollector("4") // seconds
+				gm.startNvidiaSmiCollector(strconv.Itoa(int(gm.interval() / time.Second)))
 				return true
 			},
 		},
@@ -595,14 +621,14 @@ func (gm *GPUManager) collectorDefinitions(caps gpuCapabilities) map[collectorSo
 			available:          caps.hasRocmSmi,
 			deprecationWarning: "rocm-smi is deprecated and may be removed in a future release",
 			start: func(_ func()) bool {
-				gm.startRocmSmiCollector(4300 * time.Millisecond)
+				gm.startRocmSmiCollector(gm.interval())
 				return true
 			},
 		},
 		collectorSourceNVTop: {
 			available: caps.hasNvtop,
 			start: func(onFailure func()) bool {
-				gm.startNvtopCollector("30", onFailure) // tens of milliseconds
+				gm.startNvtopCollector(strconv.FormatInt(gm.interval().Milliseconds()/100, 10), onFailure)
 				return true
 			},
 		},
@@ -755,13 +781,13 @@ func NewGPUManager() (*GPUManager, error) {
 	if skipGPU, _ := utils.GetEnv("SKIP_GPU"); skipGPU == "true" {
 		return nil, nil
 	}
-	var gm GPUManager
+	gm := GPUManager{pollInterval: gpuInterval()}
 	caps := gm.discoverGpuCapabilities()
 	gm.GpuDataMap = make(map[string]*system.GPUData)
 
 	// Jetson devices should always use tegrastats (ignore GPU_COLLECTOR).
 	if caps.hasTegrastats {
-		gm.startTegraStatsCollector("3700")
+		gm.startTegraStatsCollector(gm.intervalMS())
 		return &gm, nil
 	}
 

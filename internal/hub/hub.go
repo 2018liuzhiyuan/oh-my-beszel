@@ -3,6 +3,7 @@ package hub
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -10,7 +11,9 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/henrygd/beszel/internal/alerts"
 	"github.com/henrygd/beszel/internal/email"
@@ -30,15 +33,18 @@ import (
 type Hub struct {
 	core.App
 	*alerts.AlertManager
-	um     *users.UserManager
-	rm     *records.RecordManager
-	sm     *systems.SystemManager
-	hb     *heartbeat.Heartbeat
-	hbStop chan struct{}
-	ad     *agentDeploymentManager
-	pubKey string
-	signer ssh.Signer
-	appURL string
+	um                                             *users.UserManager
+	rm                                             *records.RecordManager
+	sm                                             *systems.SystemManager
+	hb                                             *heartbeat.Heartbeat
+	hbStop                                         chan struct{}
+	ad                                             *agentDeploymentManager
+	pubKey                                         string
+	signer                                         ssh.Signer
+	appURL                                         string
+	cleanupMu                                      sync.Mutex
+	cleanupRunning, cleanupPending, cleanupStopped bool
+	cleanupWG                                      sync.WaitGroup
 }
 
 // applyLogLevelEnv honors BESZEL_LOG_LEVEL (debug|info|warn|error) for the
@@ -142,6 +148,17 @@ func (h *Hub) StartHub() error {
 	// handle default values for user / user_settings creation
 	h.App.OnRecordCreate("users").BindFunc(h.um.InitializeUserRole)
 	h.App.OnRecordCreate("user_settings").BindFunc(h.um.InitializeUserSettings)
+	h.App.OnRecordCreateRequest("user_settings").BindFunc(h.validateRetentionSetting)
+	h.App.OnRecordUpdateRequest("user_settings").BindFunc(h.updateRetentionSetting)
+	h.App.OnRecordAfterCreateSuccess("user_settings").BindFunc(h.retentionSaved)
+	h.App.OnRecordAfterUpdateSuccess("user_settings").BindFunc(h.retentionSaved)
+	h.App.OnTerminate().BindFunc(func(e *core.TerminateEvent) error {
+		h.cleanupMu.Lock()
+		h.cleanupStopped = true
+		h.cleanupMu.Unlock()
+		h.cleanupWG.Wait()
+		return e.Next()
+	})
 
 	email.BindAuthEmails(h.App)
 
@@ -242,4 +259,99 @@ func (h *Hub) MakeLink(parts ...string) string {
 		base = fmt.Sprintf("%s/%s", base, url.PathEscape(part))
 	}
 	return base
+}
+
+func retentionValue(record *core.Record) any {
+	var fields map[string]any
+	_ = record.UnmarshalJSONField("settings", &fields)
+	return fields["retentionDays"]
+}
+
+func (h *Hub) updateRetentionSetting(e *core.RecordRequestEvent) error {
+	// The form was bound before this hook. Read the current JSON in the write
+	// transaction so a concurrent preferences edit cannot restore stale retention.
+	app := e.App
+	defer func() { e.App = app }()
+	return app.RunInTransaction(func(tx core.App) error {
+		current, err := tx.FindRecordById("user_settings", e.Record.Id)
+		if err != nil {
+			return err
+		}
+		if e.Record.GetString("user") != current.GetString("user") {
+			return e.ForbiddenError("Settings cannot be transferred to another user.", nil)
+		}
+		e.App = tx
+		e.Record = current
+		return h.validateRetentionSetting(e)
+	})
+}
+
+func (h *Hub) validateRetentionSetting(e *core.RecordRequestEvent) error {
+	info, err := e.RequestInfo()
+	if err != nil {
+		return err
+	}
+	raw, present := info.Body["settings"]
+	if !present {
+		return e.Next()
+	}
+	payload, err := json.Marshal(raw)
+	var fields map[string]any
+	if err != nil || json.Unmarshal(payload, &fields) != nil || fields == nil {
+		return e.BadRequestError("Settings must be an object.", nil)
+	}
+	old := retentionValue(e.Record.Original())
+	value, provided := fields["retentionDays"]
+	if !provided && old != nil {
+		fields["retentionDays"] = old
+		value = old
+	}
+	if provided && value != nil {
+		days, ok := value.(float64)
+		if !ok || days < records.MinRetentionDays || days > records.MaxRetentionDays || days != float64(int(days)) {
+			return e.BadRequestError(fmt.Sprintf("retentionDays must be an integer between %d and %d.", records.MinRetentionDays, records.MaxRetentionDays), nil)
+		}
+	}
+	if !reflect.DeepEqual(value, old) && (e.Auth == nil || e.Auth.GetString("role") != "admin") {
+		return e.ForbiddenError("Only admins can change data retention settings.", nil)
+	}
+	e.Record.Set("settings", fields)
+	return e.Next()
+}
+
+// PocketBase fires success hooks after the outer transaction commits.
+func (h *Hub) retentionSaved(e *core.RecordEvent) error {
+	if !reflect.DeepEqual(retentionValue(e.Record.Original()), retentionValue(e.Record)) {
+		user, err := e.App.FindRecordById("users", e.Record.GetString("user"))
+		if err == nil && user.GetString("role") == "admin" {
+			h.scheduleRetentionCleanup()
+		}
+	}
+	return e.Next()
+}
+
+func (h *Hub) scheduleRetentionCleanup() {
+	h.cleanupMu.Lock()
+	defer h.cleanupMu.Unlock()
+	if h.cleanupStopped {
+		return
+	}
+	if h.cleanupRunning {
+		h.cleanupPending = true
+		return
+	}
+	h.cleanupRunning = true
+	h.cleanupWG.Go(func() {
+		for {
+			h.rm.DeleteOldRecords()
+			h.cleanupMu.Lock()
+			if !h.cleanupPending {
+				h.cleanupRunning = false
+				h.cleanupMu.Unlock()
+				return
+			}
+			h.cleanupPending = false
+			h.cleanupMu.Unlock()
+		}
+	})
 }

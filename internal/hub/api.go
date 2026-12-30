@@ -89,6 +89,10 @@ func (h *Hub) registerApiRoutes(se *core.ServeEvent) error {
 	// auth protected routes
 	apiAuth := se.Router.Group("/api/beszel")
 	apiAuth.Bind(apis.RequireAuth())
+	apiAuth.BindFunc(func(e *core.RequestEvent) error {
+		e.Response.Header().Set("Cache-Control", "private, no-store")
+		return e.Next()
+	})
 	// auth optional routes
 	apiNoAuth := se.Router.Group("/api/beszel")
 
@@ -335,7 +339,6 @@ func (h *Hub) getSystemdInfo(e *core.RequestEvent) error {
 	if err != nil {
 		return e.InternalServerError("", err)
 	}
-	e.Response.Header().Set("Cache-Control", "public, max-age=60")
 	return e.JSON(http.StatusOK, map[string]any{"details": details})
 }
 
@@ -352,8 +355,12 @@ func (h *Hub) refreshSmartData(e *core.RequestEvent) error {
 		return e.NotFoundError("", nil)
 	}
 
-	if err := system.FetchAndSaveSmartDevices(); err != nil {
+	refreshed, err := system.RefreshSmartDevices()
+	if err != nil {
 		return e.InternalServerError("", err)
+	}
+	if !refreshed {
+		return e.JSON(http.StatusOK, map[string]string{"status": "throttled"})
 	}
 
 	return e.JSON(http.StatusOK, map[string]string{"status": "ok"})

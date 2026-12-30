@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -38,17 +37,7 @@ func createTestHub(t testing.TB) (*Hub, *pbtests.TestApp, error) {
 // cleanupTestHub stops background system goroutines before tearing down the app.
 func cleanupTestHub(hub *Hub, testApp *pbtests.TestApp) {
 	if hub != nil {
-		sm := hub.GetSystemManager()
-		sm.RemoveAllSystems()
-		// Give updater goroutines a brief window to observe cancellation before DB teardown.
-		for range 20 {
-			if sm.GetSystemCount() == 0 {
-				break
-			}
-			runtime.Gosched()
-			time.Sleep(5 * time.Millisecond)
-		}
-		time.Sleep(20 * time.Millisecond)
+		hub.GetSystemManager().ShutdownForTesting()
 	}
 	if testApp != nil {
 		testApp.Cleanup()
@@ -475,11 +464,11 @@ func TestCreateSystemFromAgentData(t *testing.T) {
 
 // TestUniversalTokenFlow tests the complete universal token authentication flow
 func TestUniversalTokenFlow(t *testing.T) {
-	_, testApp, err := createTestHub(t)
+	hub, testApp, err := createTestHub(t)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cleanupTestHub(nil, testApp)
+	defer cleanupTestHub(hub, testApp)
 
 	// Create test user
 	userRecord, err := createTestUser(testApp)

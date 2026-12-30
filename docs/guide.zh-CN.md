@@ -380,9 +380,17 @@ export KEY="REPLACE_WITH_HUB_PUBLIC_KEY"
 | GPU 数据缺失 | 检查 `nvidia-smi`、驱动权限、程序选择，以及 glibc 构建所需的 NVML 库。 |
 | 重启后账号/历史似乎丢失 | 核对是否仍使用相同的 Hub 数据目录和运行账号。 |
 
+## 采样与磁盘指标
+
+Agent 默认每 15 秒采样一次 GPU。设置 `GPU_INTERVAL=30s` 或 `BESZEL_AGENT_GPU_INTERVAL=30s` 并重启 Agent 即可调整。正值向上取整到秒，限制在 5–60 秒。无效值和非正值使用默认间隔。`SKIP_GPU=true` 可关闭 GPU 采集。温度和风扇读数复用 10 秒。同一台主机只会执行一个 SMART 刷新任务，采集尝试结束后 30 秒内的手动刷新返回 `throttled`。
+
+系统页展示每秒读写操作数（IOPS）和吞吐量。磁盘详情按设备支持情况展示等待时间、队列深度和利用率。Linux 的 I/O 压力（PSI）反映整台主机的等待情况，可选择 10、60、300 秒窗口，比较至少一个任务和所有活跃任务等待 I/O 的时间占比。缺失数据在曲线上留空。Agent 最多每 10 秒读取一次 `/proc/pressure/io`，无法读取时一分钟后重试。需要按用户隔离时，请保持 `SHARE_ALL_SYSTEMS` 关闭。
+
 <a id="development"></a>
 
 ## 开发与验证
+
+先构建 `internal/site/dist`。在测试环境安装 `cbor2` 和 `playwright`，然后运行 `python -m playwright install chromium`，也可用 `MONITOR_CHROMIUM` 指向本机 Chromium。在仓库根目录运行 `python scripts/test_monitoring.py`。测试在临时目录编译并启动 Hub 和 Agent，使用模拟 NVIDIA 命令和历史样本，在回环地址执行浏览器测试。设置 `MONITOR_SCREENSHOTS` 可保存布局截图。
 
 Go 检查在仓库根目录执行：`go vet -tags=testing ./...` 与 `go test -tags=testing ./...`（`testing` 构建标签启用测试专用辅助代码）。前端检查在 `internal/site` 目录执行：`bun test`、`bun x tsc --build`、`bun x biome lint src vite.config.ts`。
 

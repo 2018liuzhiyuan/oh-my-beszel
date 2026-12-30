@@ -5,7 +5,9 @@ package systems
 import (
 	"context"
 	"fmt"
+	"time"
 
+	"github.com/henrygd/beszel/internal/common"
 	entities "github.com/henrygd/beszel/internal/entities/system"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -136,4 +138,29 @@ func (s *System) CreateRecords(data *entities.CombinedData) (*core.Record, error
 	setDashboardMaxTemperature(data)
 	s.setData(data)
 	return s.createRecords(data)
+}
+
+// TESTING ONLY: SaveBackfilledHistory exposes saveBackfilledHistory for tests.
+func SaveBackfilledHistory(app core.App, systemId string, samples []common.HistorySample, now time.Time) (int, error) {
+	return saveBackfilledHistory(app, systemId, samples, now)
+}
+
+var HistoryStart = historyStart
+var FetchHistory = fetchHistory
+
+func (s *System) CheckHistory(request historyRequest) (int64, bool) {
+	since, ok := s.beginHistoryCheck()
+	if ok {
+		s.historyBackfilling.Store(true)
+		s.startBackfill(since, request)
+		s.historyWG.Wait()
+	}
+	return since, s.historyBackfillNeeded.Load()
+}
+
+// ShutdownForTesting drains updaters even for integration tests that construct
+// a Hub without calling Initialize to register the normal termination hook.
+func (sm *SystemManager) ShutdownForTesting() {
+	_ = sm.onTerminate(&core.TerminateEvent{App: sm.hub})
+	sm.RemoveAllSystems()
 }
