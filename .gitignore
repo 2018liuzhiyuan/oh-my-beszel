@@ -40,7 +40,20 @@ ssh-tunnels.config
 docs/release-readiness.md
 
 .omo/
-test/
+
+# test runtime outputs and caches
+test/artifacts/
+test/reports/
+test/.last-run.json
+test/.testsh.*/
+test/e2e/node_modules/
+test/e2e/test-results/
+test/e2e/playwright-report/
+test/e2e/blob-report/
+test/e2e/.tmp/
+test/ps1/artifacts/
+test/**/__pycache__/
+*.pyc
 
 # Local coding assistants and generated code indexes
 .kilo/

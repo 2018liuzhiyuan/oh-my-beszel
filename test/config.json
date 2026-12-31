@@ -1,0 +1,34 @@
+{
+  "performanceBudgets": {
+    "BenchmarkContainerCPUCalculation": {
+      "maxNsPerOp": 100,
+      "maxBytesPerOp": 0,
+      "maxAllocsPerOp": 0
+    },
+    "BenchmarkDeltaTrackerCycle": {
+      "maxNsPerOp": 1500,
+      "maxBytesPerOp": 256,
+      "maxAllocsPerOp": 2
+    },
+    "BenchmarkExpiryMapLookup": {
+      "maxNsPerOp": 300,
+      "maxBytesPerOp": 0,
+      "maxAllocsPerOp": 0
+    },
+    "BenchmarkRecordsAverageHundredSamples": {
+      "maxNsPerOp": 150000,
+      "maxBytesPerOp": 3000,
+      "maxAllocsPerOp": 12
+    },
+    "BenchmarkSmartRawValueParse": {
+      "maxNsPerOp": 1000,
+      "maxBytesPerOp": 128,
+      "maxAllocsPerOp": 4
+    },
+    "BenchmarkSystemJSONRoundTrip": {
+      "maxNsPerOp": 100000,
+      "maxBytesPerOp": 6000,
+      "maxAllocsPerOp": 60
+    }
+  }
+}
